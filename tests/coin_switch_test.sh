@@ -469,7 +469,7 @@ out=$(MOCK_START_FAIL_ONCE=1 XCB_SWITCH_REMOTE=1 sh "$script" switch bloz eu.rpl
 status=$?
 set -e
 [ "$status" -ne 0 ] || fail 'failed start reported success'
-assert_contains "$out" 'start target gagal; kondisi awal dipulihkan'
+assert_contains "$out" 'start target gagal; config awal dipulihkan'
 assert_contains "$out" 'RECOVERY_OK'
 cmp -s "$XCB_MINER_ENV" "$tmp/miner.env.orig" || fail 'failed start did not restore the old config'
 [ "$(cut -d' ' -f1 "$MOCK_SVC_STATE")" = active ] || fail 'failed start left the miner stopped'
@@ -496,7 +496,7 @@ out=$(MOCK_JOURNAL_PID=1111 XCB_SWITCH_REMOTE=1 sh "$script" switch bloz eu.rpla
 status=$?
 set -e
 [ "$status" -ne 0 ] || fail 'readiness accepted logs from the old PID'
-assert_contains "$out" 'target belum siap; kondisi awal dipulihkan'
+assert_contains "$out" 'target belum siap; config awal dipulihkan'
 cmp -s "$XCB_MINER_ENV" "$tmp/miner.env.orig" || fail 'old-PID readiness case did not restore the config'
 
 # BLOZ belum siap sebelum "miner jalan" muncul.

@@ -80,9 +80,22 @@ lock_acquire() {
     # Lock hanya dilepas lewat EXIT, sekali. Sinyal harus menghentikan proses:
     # trap tanpa exit akan melepas lock sambil operasi terus berjalan.
     trap 'sudo -n rmdir "$SWITCH_ROOT.lock" 2>/dev/null || true' EXIT
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    trap 'interrupted' HUP INT TERM
+}
+
+# Sinyal di tengah transaksi tidak boleh meninggalkan host tanpa miner atau
+# dengan config yang belum diverifikasi. Pulihkan snapshot yang masih dipegang
+# lock ini, lalu keluar.
+interrupted() {
+    trap '' HUP INT TERM
+    case ${phase:-pre} in
+        stopped|applied)
+            printf 'INTERRUPTED: memulihkan snapshot %s\n' "$stamp" >&2
+            restore_snapshot "$stamp" || true ;;
+        *)
+            printf 'INTERRUPTED: belum ada perubahan pada service/config (stamp %s)\n' "${stamp:-?}" >&2 ;;
+    esac
+    exit 130
 }
 
 # Kembalikan host ke snapshot: service berhenti, config lama, service menyala
@@ -181,9 +194,22 @@ abort_switch() {
 # hasil pemulihannya apa adanya.
 recover_or_report() {
     if restore_snapshot "$2"; then
-        die "$1; kondisi awal dipulihkan (stamp $2)"
+        die "$1; config awal dipulihkan dan service dijalankan (stamp $2)"
     fi
     die "$1; PEMULIHAN GAGAL (stamp $2) — periksa host"
+}
+
+# Config yang ditulis skrip ini hanya format KEY=VALUE sederhana. Tolak bentuk
+# yang tidak bisa ditulis ulang dengan aman, termasuk override transport lama
+# yang bisa memaksa TLS/plain berbeda dari pool baru.
+config_supported() {
+    if sudo -n cat "$CONF" | grep -q '\\$'; then return 1; fi
+    if sudo -n cat "$CONF" | grep -q '"'; then return 1; fi
+    if sudo -n cat "$CONF" | grep -q "'"; then return 1; fi
+    if sudo -n cat "$CONF" | grep -Eq '^[[:space:]]*(POOL_TLS|POOL_PLAIN)[[:space:]]*='; then
+        return 1
+    fi
+    return 0
 }
 
 check_binary() {
@@ -198,6 +224,8 @@ check_binary() {
 remote_preflight() {
     [ -f "$CONF" ] || die "config tidak ditemukan: $CONF"
     [ ! -L "$CONF" ] || die "config berupa symlink; tidak didukung: $CONF"
+    config_supported ||
+        die 'config memakai continuation/kutip atau override POOL_TLS/POOL_PLAIN; tidak didukung'
     [ "$(systemctl is-active "$SVC" 2>/dev/null || true)" = active ] || die "$SVC bukan active"
     check_binary
     sudo -n test -r "$CONF" || die 'config tidak terbaca'
@@ -244,14 +272,11 @@ remote_switch() {
     # Lock diambil sebelum pengecekan state: rollback atau switch lain tidak
     # boleh menyela di antara pengecekan dan snapshot.
     lock_acquire
+    phase=pre
     [ -f "$CONF" ] || die "config tidak ditemukan: $CONF"
     [ ! -L "$CONF" ] || die "config berupa symlink; tidak didukung: $CONF"
-    if sudo -n cat "$CONF" | grep -q '\\$'; then
-        die 'config memakai continuation baris; tidak didukung'
-    fi
-    if sudo -n cat "$CONF" | grep -q '"' || sudo -n cat "$CONF" | grep -q "'"; then
-        die 'config memakai tanda kutip; tidak didukung'
-    fi
+    config_supported ||
+        die 'config memakai continuation/kutip atau override POOL_TLS/POOL_PLAIN; tidak didukung'
     live_state=$(systemctl is-active "$SVC" 2>/dev/null || true)
     [ "$live_state" = active ] || die "$SVC bukan active sebelum switch"
     check_binary
@@ -275,9 +300,15 @@ remote_switch() {
         die 'gagal membuat file sementara; config belum berubah'
     fi
     if ! sudo -n systemctl stop "$SVC"; then
-        sudo -n rm -f "$tmp"
-        die 'stop service gagal; config belum berubah'
+        # Stop bisa mengembalikan nonzero padahal unitnya sudah berhenti.
+        s_pid=$(miner_pid || echo -1)
+        s_count=$(miner_count || echo -1)
+        if [ "$s_pid" != 0 ] || [ "$s_count" -ne 0 ]; then
+            sudo -n rm -f "$tmp"
+            die 'stop service gagal dan miner masih hidup; config belum berubah'
+        fi
     fi
+    phase=stopped
     pid=$(miner_pid) || abort_switch 'probe MainPID gagal setelah stop'
     count=$(miner_count) || abort_switch 'probe proses gagal setelah stop'
     if [ "$pid" != 0 ] || [ "$count" -ne 0 ]; then
@@ -306,6 +337,7 @@ remote_switch() {
     if ! sudo -n chown root:root "$tmp" || ! sudo -n chmod 0600 "$tmp" || ! sudo -n mv -f "$tmp" "$CONF"; then
         abort_switch 'gagal memasang config; config lama tetap'
     fi
+    phase=applied
 
     switch_start=$(date +%s)
     if ! sudo -n systemctl start "$SVC"; then
@@ -337,6 +369,7 @@ remote_switch() {
     if [ "$final_count" -ne 1 ]; then
         recover_or_report "jumlah proses miner tidak tunggal (count=$final_count)" "$stamp"
     fi
+    phase="done"
     printf 'SWITCH_OK stamp=%s algo=%s version=%s pid=%s\n' "$stamp" "$algo" "$version" "$pid"
 }
 
@@ -373,6 +406,7 @@ remote_rollback() {
     # Lock diambil sebelum cek snapshot: rollback yang berjalan bersamaan
     # dengan switch harus ditolak sebagai "sedang sibuk", bukan NO_SNAPSHOT.
     lock_acquire
+    phase=pre
     # Bedakan "tidak ada snapshot" dari kegagalan sudo: exit 3 membuat
     # controller melewati host ini, jadi hanya dipakai bila memang absen.
     sudo -n cat /dev/null >/dev/null 2>&1 || die 'sudo -n tidak tersedia; snapshot tidak dapat diperiksa'
@@ -397,9 +431,14 @@ remote_rollback() {
         die 'gagal menyimpan config sebelum rollback'
     fi
     if ! sudo -n systemctl stop "$SVC" >/dev/null 2>&1; then
-        sudo -n rm -f "$pre"
-        die 'stop service gagal; rollback dibatalkan'
+        s_pid=$(miner_pid || echo -1)
+        s_count=$(miner_count || echo -1)
+        if [ "$s_pid" != 0 ] || [ "$s_count" -ne 0 ]; then
+            sudo -n rm -f "$pre"
+            die 'stop service gagal dan miner masih hidup; rollback dibatalkan'
+        fi
     fi
+    phase=stopped
     if ! pid=$(miner_pid); then
         sudo -n rm -f "$pre"
         resume_old_config
@@ -419,6 +458,7 @@ remote_rollback() {
         resume_old_config
         die 'restore config gagal; config lama tetap'
     fi
+    phase=applied
     if [ "$state" = active ]; then
         rollback_start=$(date +%s)
         if ! sudo -n systemctl start "$SVC"; then
@@ -433,7 +473,8 @@ remote_rollback() {
             sleep 1
         done
         # systemd memakai assignment terakhir; samakan dengan itu.
-        restored_algo=$(sudo -n cat "$CONF" | sed -n 's/^[[:space:]]*ALGO=//p' | tail -n 1)
+        restored_algo=$(sudo -n cat "$CONF" |
+            sed -n 's/^[[:space:]]*ALGO[[:space:]]*=[[:space:]]*//p' | tail -n 1 | tr -d '[:space:]')
         if [ -z "$rpid" ] || [ "$rpid" -le 0 ] ||
            ! wait_ready "$rpid" "${restored_algo:-randomy}" 60 "$rollback_start"; then
             rollback_recover "$pre"
@@ -445,6 +486,7 @@ remote_rollback() {
         fi
     fi
     sudo -n rm -f "$pre"
+    phase="done"
     printf 'ROLLBACK_OK stamp=%s state=%s\n' "$stamp" "$state"
 }
 
@@ -612,8 +654,14 @@ while IFS='|' read -r name dest extra || [ -n "$name$dest$extra" ]; do
     count=$((count + 1))
 done < "$HOSTS_FILE"
 [ "$count" -eq 11 ] || die "inventory harus berisi tepat 11 host (ditemukan $count)"
-case " $names " in *" fl "*) ;; *) die 'inventory harus mencakup fl' ;; esac
-case " $names " in *" micro "*) ;; *) die 'inventory harus mencakup micro' ;; esac
+# 11 baris + semua nama wajib = himpunan yang tepat; typo nama host tertolak.
+for expected_host in fl ai-workers-1 ai-workers-2 ai-workers-3 ai-workers-4 \
+    security-learning agents-1 agents-2 agents-3 agents-4 micro; do
+    case " $names " in
+        *" $expected_host "*) ;;
+        *) die "inventory tidak memuat host wajib: $expected_host" ;;
+    esac
+done
 
 if [ "$MODE" = switch ]; then
     case $algo in randomy|bloz) ;; *) die '--algo wajib randomy atau bloz' ;; esac
