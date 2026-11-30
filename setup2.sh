@@ -78,9 +78,32 @@ done
 case "$WAIT" in
     ''|*[!0-9]*) die "--wait harus bilangan bulat detik" ;;
 esac
+# 08/018 ditafsirkan bash sebagai oktal di $(( )) dan menggagalkan aritmetika.
+WAIT=$((10#$WAIT))
+
+# Nilai ini ditulis install.sh ke /etc/sysd/miner.env lewat heredoc; baris baru
+# di dalamnya akan menyisipkan variabel environment ke unit root. Tolak semua
+# karakter kontrol sebelum diteruskan.
+check_value() {
+    case "$2" in
+        *[[:cntrl:]]*) die "$1 mengandung karakter kontrol" ;;
+    esac
+}
+check_value --wallet "$WALLET"
+check_value --worker "$WORKER"
+check_value --algo "$ALGO"
+check_value --pool "$POOL"
+check_value --threads "$THREADS"
 
 if [ "$DRY" -eq 0 ] && [ "$(id -u)" -ne 0 ]; then
     die "jalankan sebagai root: sudo $0 --wallet <alamat> ..."
+fi
+
+# Dua instalasi bersamaan bisa sama-sama lolos preflight lalu saling menimpa
+# binary/unit di tengah jalan. Satu kunci untuk seluruh host.
+if [ "$DRY" -eq 0 ] && command -v flock >/dev/null 2>&1; then
+    exec 9>/run/setup2.lock
+    flock -n 9 || die "setup2.sh lain sedang berjalan (lock /run/setup2.lock)"
 fi
 
 [ "$(uname -s)" = "Linux" ] || die "skrip ini hanya untuk Linux"
@@ -97,17 +120,29 @@ fi
 [ -f ops/systemd/syscached.service ] || die "ops/systemd/syscached.service tidak ada (clone tidak lengkap?)"
 [ -f ops/fleet/install.sh ] || die "ops/fleet/install.sh tidak ada (clone tidak lengkap?)"
 
+# install.sh hanya menulis /etc/sysd/miner.env bila --wallet diberikan. Tanpa
+# itu, --algo/--pool/--worker/--threads diam-diam diabaikan pada host yang
+# sudah punya config — lebih baik berhenti daripada menjalankan config lama.
+if [ -f /etc/sysd/miner.env ] && [ -z "$WALLET" ] && [ -n "$ALGO$POOL$WORKER$THREADS" ]; then
+    die "/etc/sysd/miner.env sudah ada; --algo/--pool/--worker/--threads hanya ditulis ulang dengan --wallet <alamat> --force"
+fi
+
 info "algo=${ALGO:-conn (default)} pool=${POOL:-default per algo} worker=${WORKER:-hostname} threads=${THREADS:-nproc}"
 
-# Satu miner per host: kalau ada proses sysd/xcb yang bukan anak unit
-# syscached, hentikan dulu. Dua instance membagi hashrate dan membakar CPU.
+# Satu miner per host: prosesnya harus tepat satu dan harus anak unit
+# syscached. Proses sysd/xcb lain (orphan, unit lain) membagi hashrate.
+MPID_PRE=0
 if [ "$DRY" -eq 0 ]; then
     MPID=$(systemctl show -p MainPID --value syscached 2>/dev/null || true)
     MPID=${MPID:-0}
-    NPROC=$(ps -eo comm= | awk '$1 == "sysd" || $1 == "xcb" { n++ } END { print n + 0 }')
-    NPROC=${NPROC:-0}
-    if [ "$NPROC" -gt 1 ] || { [ "$NPROC" -eq 1 ] && [ "$MPID" -eq 0 ]; }; then
-        die "ada ${NPROC} proses miner di luar unit syscached — hentikan dulu (sudo systemctl stop syscached; sudo pkill -9 -x sysd) lalu ulangi"
+    MPID_PRE=$MPID
+    MINER_PIDS=$(ps -eo pid=,comm= | awk '$2 == "sysd" || $2 == "xcb" { print $1 }')
+    NPROC=$(printf '%s\n' "$MINER_PIDS" | awk 'NF { n++ } END { print n + 0 }')
+    if [ "$NPROC" -gt 1 ]; then
+        die "ada ${NPROC} proses miner (pid: ${MINER_PIDS}) — hentikan dulu (sudo systemctl stop syscached; sudo pkill -9 -x sysd) lalu ulangi"
+    fi
+    if [ "$NPROC" -eq 1 ] && [ "$MINER_PIDS" != "$MPID" ]; then
+        die "proses miner PID ${MINER_PIDS} bukan anak unit syscached (MainPID ${MPID}) — hentikan dulu lalu ulangi"
     fi
 fi
 
@@ -159,20 +194,49 @@ fi
 
 # --- 3. Verifikasi journal --------------------------------------------------
 SVC=syscached
+MPID=$(systemctl show -p MainPID --value "$SVC" 2>/dev/null || true)
+MPID=${MPID:-0}
+# PID tidak mungkin dipakai ulang setelah restart: kalau masih sama dengan
+# sebelum install, install.sh tidak benar-benar me-restart service dan
+# marker journal yang terbaca berasal dari proses lama.
+if [ "$MPID_PRE" -gt 0 ] && [ "$MPID" = "$MPID_PRE" ]; then
+    bad "MainPID masih $MPID setelah install — service tidak restart"
+fi
+# Batas tunggu dihitung setelah install selesai, supaya waktu build/instalasi
+# tidak memakan jatah verifikasi.
+DEADLINE=$(( $(date +%s) + WAIT ))
+
+# --vacuum-journal menghapus riwayat di akhir install.sh; marker startup ikut
+# hilang, jadi verifikasi journal dilewati dan dilaporkan sebagai warn.
+SKIP_JOURNAL=0
+if [ "$VACUUM" -eq 1 ]; then
+    SKIP_JOURNAL=1
+    warn "--vacuum-journal aktif: marker journal tidak bisa diverifikasi"
+fi
+
 info "verifikasi (tunggu sampai ${WAIT} detik)..."
 READY=0
 LOGIN=0
 HR=0
 J=""
-while :; do
-    J=$(journalctl -u "$SVC" --since "@$START" --no-pager -o cat 2>/dev/null || true)
-    if printf '%s\n' "$J" | grep -q 'Dataset siap'; then READY=1; fi
-    if printf '%s\n' "$J" | grep -qE 'Authorized as|Pool login OK'; then LOGIN=1; fi
-    if printf '%s\n' "$J" | grep -qE 'HR .*H/s'; then HR=1; fi
-    if [ "$READY" -eq 1 ] && [ "$LOGIN" -eq 1 ] && [ "$HR" -eq 1 ]; then break; fi
-    if [ "$(date +%s)" -ge "$((START + WAIT))" ]; then break; fi
-    sleep 5
-done
+if [ "$SKIP_JOURNAL" -eq 0 ] && [ "$MPID" -gt 0 ]; then
+    while :; do
+        # _PID membatasi ke proses hasil restart install.sh; log proses lama
+        # yang masih ada di journal tidak boleh dihitung sebagai bukti baru.
+        J=$(journalctl -u "$SVC" _PID="$MPID" --since "@$START" --no-pager -o cat 2>/dev/null || true)
+        if printf '%s\n' "$J" | grep -q 'Dataset siap'; then READY=1; fi
+        # Tiga varian pesan sukses: "Authorized as" (StratumClient),
+        # "Pool login OK" (conn), dan "login pool OK" (bloz/zcd).
+        if printf '%s\n' "$J" | grep -qiE 'authorized as|pool login ok|login pool ok'; then LOGIN=1; fi
+        # "HR 0 H/s" belum berarti hashing berjalan; minta nilai > 0.
+        if printf '%s\n' "$J" | awk '{ for (i = 1; i < NF; i++) if ($i == "HR" && $(i + 1) + 0 > 0) { f = 1; exit } } END { exit !f }'; then
+            HR=1
+        fi
+        if [ "$READY" -eq 1 ] && [ "$LOGIN" -eq 1 ] && [ "$HR" -eq 1 ]; then break; fi
+        if [ "$(date +%s)" -ge "$DEADLINE" ]; then break; fi
+        sleep 5
+    done
+fi
 
 ACTIVE=$(systemctl is-active "$SVC" 2>/dev/null || true)
 if [ "$ACTIVE" = "active" ]; then
@@ -181,8 +245,6 @@ else
     bad "service $SVC: ${ACTIVE:-tidak dikenal}"
 fi
 
-MPID=$(systemctl show -p MainPID --value "$SVC" 2>/dev/null || true)
-MPID=${MPID:-0}
 if [ "$MPID" -gt 0 ]; then
     COMM=$(ps -o comm= -p "$MPID" 2>/dev/null | tr -d ' ' || true)
     if [ "$COMM" = "sysd" ]; then
@@ -194,12 +256,12 @@ else
     bad "MainPID 0 — service tidak menjalankan proses"
 fi
 
-NPROC=$(ps -eo comm= | awk '$1 == "sysd" || $1 == "xcb" { n++ } END { print n + 0 }')
-NPROC=${NPROC:-0}
-if [ "$NPROC" -eq 1 ]; then
-    ok "satu proses miner (tidak double)"
+MINER_PIDS=$(ps -eo pid=,comm= | awk '$2 == "sysd" || $2 == "xcb" { print $1 }')
+NPROC=$(printf '%s\n' "$MINER_PIDS" | awk 'NF { n++ } END { print n + 0 }')
+if [ "$NPROC" -eq 1 ] && [ "$MINER_PIDS" = "$MPID" ]; then
+    ok "satu proses miner = MainPID unit"
 else
-    bad "proses miner: ${NPROC} (harus 1)"
+    bad "proses miner: ${NPROC} (pid ${MINER_PIDS:-?}), MainPID ${MPID}"
 fi
 
 if [ -f /etc/sysd/miner.env ]; then
@@ -225,6 +287,14 @@ else
     bad "unit is-enabled: ${EN:-tidak}"
 fi
 
+# install.sh memakai `|| true` untuk unit hidepid, jadi kegagalannya tidak
+# terlihat di sana; laporkan di sini sebagai peringatan (bukan kegagalan miner).
+if awk '$2 == "/proc" && /hidepid=/ { f = 1 } END { exit !f }' /proc/mounts; then
+    ok "hidepid aktif di /proc"
+else
+    warn "hidepid tidak aktif di /proc (unit sysd-proc-hidepid gagal?)"
+fi
+
 HT=$(awk '/^HugePages_Total:/ {print $2}' /proc/meminfo)
 HT=${HT:-0}
 HF=$(awk '/^HugePages_Free:/ {print $2}' /proc/meminfo)
@@ -235,35 +305,41 @@ else
     warn "hugepages: $HT total (<1200; dataset akan pakai halaman biasa)"
 fi
 
-if [ "$READY" -eq 1 ]; then
-    ok "journal: dataset RandomX siap"
+if [ "$SKIP_JOURNAL" -eq 1 ]; then
+    warn "journal: marker startup tidak diverifikasi (--vacuum-journal)"
 else
-    bad "journal: 'Dataset siap' tidak muncul dalam ${WAIT}s"
-fi
-if [ "$LOGIN" -eq 1 ]; then
-    ok "journal: login pool diterima"
-else
-    bad "journal: login pool tidak terlihat"
-fi
-if [ "$HR" -eq 1 ]; then
-    ok "journal: hashrate berjalan"
-else
-    bad "journal: belum ada baris hashrate"
-fi
+    if [ "$READY" -eq 1 ]; then
+        ok "journal: dataset RandomX siap"
+    else
+        bad "journal: 'Dataset siap' tidak muncul dalam ${WAIT}s"
+    fi
+    if [ "$LOGIN" -eq 1 ]; then
+        ok "journal: login pool diterima"
+    else
+        bad "journal: login pool tidak terlihat"
+    fi
+    if [ "$HR" -eq 1 ]; then
+        ok "journal: hashrate berjalan"
+    else
+        bad "journal: belum ada baris hashrate"
+    fi
 
-STATS=$(printf '%s\n' "$J" | grep -E 'HR .*H/s' | tail -n 1 || true)
-if [ -n "$STATS" ]; then
-    info "  $STATS"
+    STATS=$(printf '%s\n' "$J" | grep -E 'HR .*H/s' | tail -n 1 || true)
+    if [ -n "$STATS" ]; then
+        info "  $STATS"
+    fi
 fi
 
 if [ "$FAILED" -ne 0 ]; then
-    printf '\n--- journal %s terakhir ---\n' "$SVC"
-    printf '%s\n' "$J" | tail -n 20
-    printf '\n'
-    if printf '%s\n' "$J" | grep -q 'Invalid address'; then
-        warn "pool menolak 'Invalid address': build main mengirim wallet.worker"
-        warn "sebagai params[0]. Checkout fix/catchthatrabbit-login-params lalu"
-        warn "./setup.sh --clean, atau pakai pool lain."
+    if [ "$SKIP_JOURNAL" -eq 0 ]; then
+        printf '\n--- journal %s terakhir ---\n' "$SVC"
+        printf '%s\n' "$J" | tail -n 20
+        printf '\n'
+        if printf '%s\n' "$J" | grep -q 'Invalid address'; then
+            warn "pool menolak 'Invalid address': build main mengirim wallet.worker"
+            warn "sebagai params[0]. Checkout fix/catchthatrabbit-login-params lalu"
+            warn "./setup.sh --clean, atau pakai pool lain."
+        fi
     fi
     info "cek manual: systemctl status $SVC --no-pager; journalctl -u $SVC -n 50"
     exit 1
