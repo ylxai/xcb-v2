@@ -352,6 +352,23 @@ grep -Fq "ubuntu@fl ssh -o BatchMode=yes -o ConnectTimeout=8 ubuntu@ai-workers-1
 grep -q '@micro sudo -n env XCB_SWITCH_REMOTE=1' "$MOCK_SSH_LOG" ||
     fail 'direct host was sent through a gateway'
 
+# Destination boleh membawa user sendiri (mis. micro memakai akun eouser).
+write_inventory "$tmp/userhosts"
+sed -i 's/^micro|micro$/micro|eouser@203.0.113.9/' "$tmp/userhosts"
+: > "$MOCK_SSH_LOG"
+printf 'CONTINUE\n' | sh "$script" switch --algo bloz --pool eu.rplant.xyz:7170 \
+    --wallet bzaddress --hosts "$tmp/userhosts" --canary micro >/dev/null 2>&1 ||
+    fail 'rollout with user-qualified destination failed'
+grep -q 'eouser@203.0.113.9 sudo -n env XCB_SWITCH_REMOTE=1' "$MOCK_SSH_LOG" ||
+    fail 'user-qualified destination was not used'
+
+write_inventory "$tmp/baduser"
+sed -i 's/^micro|micro$/micro|@203.0.113.9/' "$tmp/baduser"
+if sh "$script" switch --algo bloz --pool p:1 --wallet w --hosts "$tmp/baduser" \
+    --canary fl --dry-run >/dev/null 2>&1; then
+    fail 'accepted destination with empty user'
+fi
+
 # Canary boleh bukan baris pertama: micro harus tetap di-switch lebih dulu.
 : > "$MOCK_SSH_LOG"
 printf 'CONTINUE\n' | sh "$script" switch --algo bloz --pool eu.rplant.xyz:7170 --wallet bzaddress \

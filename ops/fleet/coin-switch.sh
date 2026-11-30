@@ -664,6 +664,15 @@ ssh_run() {
         -o ServerAliveCountMax=4 -i "$SSH_KEY" "$@"
 }
 
+# Destination boleh berisi user sendiri (`user@host`) untuk host yang akunnya
+# bukan SSH_USER; tanpa `@` dipakai SSH_USER.
+ssh_target() {
+    case $1 in
+        *@*) printf '%s\n' "$1" ;;
+        *) printf '%s@%s\n' "$SSH_USER" "$1" ;;
+    esac
+}
+
 # Kirim skrip ini ke host tujuan. VIA kosong = ssh langsung; VIA terisi =
 # ssh bersarang lewat gateway, supaya kunci gateway yang dipakai — worker tidak
 # mengotorisasi kunci mesin operator. Argumen sudah divalidasi ke charset aman
@@ -672,11 +681,13 @@ remote_run() {
     _rr_dest=$1
     _rr_via=$2
     _rr_cmd=$3
+    _rr_target=$(ssh_target "$_rr_dest")
     if [ -n "$_rr_via" ]; then
-        ssh_run "$SSH_USER@$_rr_via" \
-            "ssh -o BatchMode=yes -o ConnectTimeout=8 $SSH_USER@$_rr_dest '$_rr_cmd'" < "$0"
+        _rr_gw=$(ssh_target "$_rr_via")
+        ssh_run "$_rr_gw" \
+            "ssh -o BatchMode=yes -o ConnectTimeout=8 $_rr_target '$_rr_cmd'" < "$0"
     else
-        ssh_run "$SSH_USER@$_rr_dest" "$_rr_cmd" < "$0"
+        ssh_run "$_rr_target" "$_rr_cmd" < "$0"
     fi
 }
 if [ "$MODE" = switch ] && [ -n "$only" ]; then
@@ -695,6 +706,14 @@ while IFS='|' read -r name dest via extra || [ -n "$name$dest$via$extra" ]; do
     case $name in ''|\#*) continue ;; esac
     valid_atom "$name" || die "nama worker inventory invalid: $name"
     case $dest in ''|-*|*[!a-zA-Z0-9_.:@-]*) die "destination SSH invalid: $dest" ;; esac
+    case $dest in
+        *@*@*) die "destination SSH invalid: $dest" ;;
+        *@*)
+            _dest_user=${dest%@*}
+            _dest_host=${dest#*@}
+            valid_atom "$_dest_user" || die "user pada destination invalid: $dest"
+            case $_dest_host in ''|-*|*[!a-zA-Z0-9_.-]*) die "host pada destination invalid: $dest" ;; esac ;;
+    esac
     if [ -n "$via" ]; then
         case $via in -*|*[!a-zA-Z0-9_.:@-]*) die "gateway inventory invalid: $via" ;; esac
     fi
