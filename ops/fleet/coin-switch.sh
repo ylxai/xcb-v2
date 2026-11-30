@@ -90,8 +90,20 @@ interrupted() {
     trap '' HUP INT TERM
     case ${phase:-pre} in
         stopped|applied)
-            printf 'INTERRUPTED: memulihkan snapshot %s\n' "$stamp" >&2
-            restore_snapshot "$stamp" || true ;;
+            if [ "${action:-}" = rollback ] && [ -n "${pre:-}" ] &&
+               sudo -n test -f "$pre"; then
+                # Rollback terputus: kembalikan keadaan sebelum rollback.
+                printf 'INTERRUPTED: memulihkan config pra-rollback\n' >&2
+                if install_config_atomic "$pre"; then
+                    sudo -n rm -f "$pre"
+                    if [ "$live_state" = active ]; then
+                        sudo -n systemctl start "$SVC" || true
+                    fi
+                fi
+            else
+                printf 'INTERRUPTED: memulihkan snapshot %s\n' "$stamp" >&2
+                restore_snapshot "$stamp" || true
+            fi ;;
         *)
             printf 'INTERRUPTED: belum ada perubahan pada service/config (stamp %s)\n' "${stamp:-?}" >&2 ;;
     esac
@@ -428,11 +440,10 @@ remote_rollback() {
 
     # Simpan config dan state yang sekarang supaya host tidak ditinggal mati
     # atau tiba-tiba menyala bila config historis gagal start.
+    # failed/activating tetap boleh di-rollback (itu justru alasan operator
+    # memulihkan); hanya "active" yang dianggap menyala.
     live_state=$(systemctl is-active "$SVC" 2>/dev/null || true)
-    case $live_state in
-        active|inactive) ;;
-        *) die "state live tidak stabil: $live_state; rollback dibatalkan" ;;
-    esac
+    [ "$live_state" = active ] || live_state=inactive
     pre=$(sudo -n mktemp "${CONF}.XXXXXX") || die 'gagal membuat file sementara rollback'
     if ! sudo -n cp -a "$CONF" "$pre"; then
         sudo -n rm -f "$pre"
