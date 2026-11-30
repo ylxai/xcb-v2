@@ -21,6 +21,7 @@ mkdir -p "$tmp/bin"
 export PATH="$tmp/bin:$PATH"
 export MOCK_SSH_LOG="$tmp/ssh.log"
 export MOCK_SVC_STATE="$tmp/svc.state"
+export MOCK_SVC_CALLS="$tmp/svc.calls"
 export XCB_MINER_ENV="$tmp/miner.env"
 export XCB_SWITCH_ROOT="$tmp/snapshot"
 export XCB_BIN="$tmp/bin/sysd"
@@ -54,6 +55,7 @@ EOF
 
 cat > "$tmp/bin/systemctl" <<'EOF'
 #!/bin/sh
+printf '%s\n' "$1" >> "$MOCK_SVC_CALLS"
 read -r state pid < "$MOCK_SVC_STATE" 2>/dev/null || { state=inactive; pid=0; }
 case $1 in
     is-active)
@@ -79,7 +81,9 @@ cat > "$tmp/bin/ps" <<'EOF'
 [ "${MOCK_PS_FAIL:-0}" = 0 ] || exit 1
 read -r state pid < "$MOCK_SVC_STATE" 2>/dev/null || exit 0
 [ "${MOCK_PS_FAIL_STOPPED:-0}" = 0 ] || [ "$state" = active ] || exit 1
-if [ "$state" = active ] || [ "${MOCK_EXTRA_PROC:-0}" = 1 ]; then
+if [ "${MOCK_EXTRA_PROC:-0}" = 2 ]; then
+    printf 'sysd\nxcb\n'
+elif [ "$state" = active ] || [ "${MOCK_EXTRA_PROC:-0}" = 1 ]; then
     printf 'sysd\n'
 fi
 exit 0
@@ -223,7 +227,8 @@ cat > "$tmp/second.json" <<EOF
 {"miners":[
  {"name":"fl","last_share":$((now - 60))},
  {"name":"worker2","last_share":$((now - 60))},
- {"name":"worker3","last_share":2000}
+ {"name":"worker3","last_share":2000},
+ {"name":"worker5","last_share":$((now - 30))}
 ]}
 EOF
 cat > "$tmp/bin/curl" <<'EOF'
@@ -246,7 +251,7 @@ chmod +x "$tmp/bin/curl"
 export MOCK_CURL_COUNT="$tmp/curl.count" MOCK_CURL_FIRST="$tmp/first.json" \
     MOCK_CURL_SECOND="$tmp/second.json" MOCK_EXPECT_WALLET=bzaddress
 
-printf 'fl\nworker2\nworker3\nworker4\n' > "$tmp/workers"
+printf 'fl\nworker2\nworker3\nworker4\nworker5\n' > "$tmp/workers"
 set +e
 out=$(sh "$script" verify-bloz --wallet bzaddress --workers "$tmp/workers" \
     --max-age 1800 --sample-interval 1)
@@ -257,6 +262,7 @@ assert_contains "$out" 'fl SHARE_ADVANCED'
 assert_contains "$out" 'worker2 NO_NEW_SHARE'
 assert_contains "$out" 'worker3 STALE'
 assert_contains "$out" 'worker4 MISSING_OR_NO_SHARE'
+assert_contains "$out" 'worker5 NO_BASELINE'
 
 # Semua worker sehat: verifier harus bisa menyatakan sukses.
 printf 'fl\n' > "$tmp/workers-ok"
@@ -367,6 +373,18 @@ EOF
 chmod 600 "$XCB_MINER_ENV"
 cp "$XCB_MINER_ENV" "$tmp/miner.env.orig"
 
+# Preflight remote langsung: sehat diterima, service mati dan miner ganda ditolak.
+XCB_SWITCH_REMOTE=1 sh "$script" preflight >/dev/null 2>&1 ||
+    fail 'remote preflight rejected a healthy host'
+printf 'inactive 0\n' > "$MOCK_SVC_STATE"
+if XCB_SWITCH_REMOTE=1 sh "$script" preflight >/dev/null 2>&1; then
+    fail 'preflight accepted an inactive service'
+fi
+printf 'active 1111\n' > "$MOCK_SVC_STATE"
+if MOCK_EXTRA_PROC=2 XCB_SWITCH_REMOTE=1 sh "$script" preflight >/dev/null 2>&1; then
+    fail 'preflight accepted two miners'
+fi
+
 out=$(MOCK_JOURNAL_PID=4242 MOCK_JOURNAL_REQUIRE_SINCE=1 \
     XCB_SWITCH_REMOTE=1 sh "$script" switch bloz eu.rplant.xyz:7170 bzaddress 20261201-010101 08 2>&1) ||
     fail 'remote switch failed'
@@ -400,13 +418,15 @@ out=$(MOCK_PS_FAIL_STOPPED=1 XCB_SWITCH_REMOTE=1 sh "$script" switch bloz eu.rpl
 status=$?
 set -e
 [ "$status" -ne 0 ] || fail 'post-stop ps failure was ignored'
-assert_contains "$out" 'RECOVERY_OK start-config-lama'
+assert_contains "$out" 'RECOVERY_GAGAL probe_ps'
 cmp -s "$XCB_MINER_ENV" "$tmp/miner.env.orig" || fail 'post-stop ps failure changed the config'
-[ "$(cut -d' ' -f1 "$MOCK_SVC_STATE")" = active ] || fail 'post-stop ps failure left the miner stopped'
+[ "$(cut -d' ' -f1 "$MOCK_SVC_STATE")" = inactive ] ||
+    fail 'unknown post-stop state was started anyway'
 
 # Proses miner kedua saat service sudah berhenti: batalkan tanpa start.
 cp "$tmp/miner.env.orig" "$XCB_MINER_ENV"
 printf 'active 1111\n' > "$MOCK_SVC_STATE"
+: > "$MOCK_SVC_CALLS"
 set +e
 out=$(MOCK_EXTRA_PROC=1 XCB_SWITCH_REMOTE=1 sh "$script" switch bloz eu.rplant.xyz:7170 \
     bzaddress 20261201-060606 2 2>&1)
@@ -415,6 +435,29 @@ set -e
 [ "$status" -ne 0 ] || fail 'extra miner process was ignored'
 assert_contains "$out" 'RECOVERY_GAGAL miner_masih_hidup'
 cmp -s "$XCB_MINER_ENV" "$tmp/miner.env.orig" || fail 'extra process case changed the config'
+if grep -qx start "$MOCK_SVC_CALLS"; then
+    fail 'orphan-miner case started another miner'
+fi
+
+# Lock yang sudah ada harus menolak switch dan rollback tanpa mengubah apa pun.
+mkdir -p "$XCB_SWITCH_ROOT.lock"
+cp "$tmp/miner.env.orig" "$XCB_MINER_ENV"
+printf 'active 1111\n' > "$MOCK_SVC_STATE"
+set +e
+out=$(XCB_SWITCH_REMOTE=1 sh "$script" switch bloz eu.rplant.xyz:7170 \
+    bzaddress 20261201-111111 2 2>&1)
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'switch ignored an existing host lock'
+assert_contains "$out" 'lock'
+cmp -s "$XCB_MINER_ENV" "$tmp/miner.env.orig" || fail 'locked switch changed the config'
+set +e
+out=$(XCB_SWITCH_REMOTE=1 sh "$script" rollback 20261201-010101 2>&1)
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'rollback ignored an existing host lock'
+cmp -s "$XCB_MINER_ENV" "$tmp/miner.env.orig" || fail 'locked rollback changed the config'
+rmdir "$XCB_SWITCH_ROOT.lock"
 
 # Start target gagal sekali: snapshot dipulihkan dan miner lama hidup lagi.
 cp "$tmp/miner.env.orig" "$XCB_MINER_ENV"
@@ -526,6 +569,25 @@ printf 'active 4242\n' > "$MOCK_SVC_STATE"
 XCB_SWITCH_REMOTE=1 sh "$script" rollback ROLL2 >/dev/null 2>&1 || fail 'inactive rollback failed'
 [ "$(cut -d' ' -f1 "$MOCK_SVC_STATE")" = inactive ] || fail 'rollback started a service that was inactive'
 
+# Config historis gagal start: config pra-rollback dipasang dan dijalankan lagi.
+mkdir -p "$XCB_SWITCH_ROOT-ROLL3"
+printf 'ALGO=randomy\nPOOL=old:1\nWALLET=oldwallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_SWITCH_ROOT-ROLL3/miner.env"
+printf 'active\n' > "$XCB_SWITCH_ROOT-ROLL3/service.state"
+printf 'ALGO=bloz\nPOOL=live:9\nWALLET=livewallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_MINER_ENV"
+cp "$XCB_MINER_ENV" "$tmp/live-before-roll3"
+printf 'active 4242\n' > "$MOCK_SVC_STATE"
+rm -f "$MOCK_SVC_STATE.once"
+set +e
+out=$(MOCK_START_FAIL_ONCE=1 XCB_SWITCH_REMOTE=1 sh "$script" rollback ROLL3 2>&1)
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'rollback with a failed historical start returned success'
+assert_contains "$out" 'config pra-rollback dipulihkan dan miner dijalankan'
+cmp -s "$XCB_MINER_ENV" "$tmp/live-before-roll3" ||
+    fail 'rollback recovery did not restore the live config'
+[ "$(cut -d' ' -f1 "$MOCK_SVC_STATE")" = active ] ||
+    fail 'rollback recovery did not restart the miner'
+
 printf 'ALGO=bloz\nPOOL=live:9\nWALLET=livewallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_MINER_ENV"
 cp "$XCB_MINER_ENV" "$tmp/live-before-stopfail"
 printf 'active 4242\n' > "$MOCK_SVC_STATE"
@@ -555,12 +617,19 @@ assert_contains "$out" 'rollback: 10 dipulihkan, 0 tanpa snapshot, 1 gagal'
 [ "$(grep -c ' rollback ' "$MOCK_SSH_LOG")" -eq 11 ] ||
     fail 'rollback did not continue after a failure'
 
+: > "$MOCK_SSH_LOG"
+sh "$script" rollback --hosts "$tmp/hosts" --stamp S1 --only micro >/dev/null 2>&1 ||
+    fail '--only rollback failed'
+[ "$(grep -c ' rollback ' "$MOCK_SSH_LOG")" -eq 1 ] || fail '--only did not limit the rollback'
+grep -q '@micro .* rollback ' "$MOCK_SSH_LOG" || fail '--only contacted the wrong host'
+
 if sh "$script" rollback --hosts "$tmp/hosts" --stamp S1 --only nothere >/dev/null 2>&1; then
     fail 'unknown --only worker returned success'
 fi
 if sh "$script" rollback --hosts "$tmp/hosts" --stamp S1 --only '' >/dev/null 2>&1; then
     fail 'empty --only was accepted'
 fi
-[ "$(grep -c ' rollback ' "$MOCK_SSH_LOG")" -eq 11 ] || fail 'rollback did not contact every host once'
+[ "$(grep -c ' rollback ' "$MOCK_SSH_LOG")" -eq 1 ] ||
+    fail 'rejected --only values contacted ssh'
 
 printf 'coin-switch tests: PASS\n'

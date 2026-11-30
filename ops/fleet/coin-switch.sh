@@ -119,7 +119,11 @@ restore_snapshot() {
             printf 'RECOVERY_GAGAL state_tidak_valid stamp=%s\n' "$r_stamp" >&2
             return 1 ;;
     esac
-    printf 'RECOVERY_OK stamp=%s\n' "$r_stamp"
+    if [ "$r_state" = active ]; then
+        printf 'RECOVERY_OK config-dipulihkan-start-dikirim stamp=%s\n' "$r_stamp"
+    else
+        printf 'RECOVERY_OK config-dipulihkan stamp=%s\n' "$r_stamp"
+    fi
 }
 
 # Kegagalan setelah service berhenti tetapi sebelum config baru terpasang:
@@ -152,6 +156,23 @@ install_config_atomic() {
 
 abort_switch() {
     sudo -n rm -f "$tmp" 2>/dev/null || true
+    # Probe yang gagal sekali belum tentu berarti tidak ada miner tersisa:
+    # ulangi sebelum memutuskan untuk start.
+    if ! a_pid=$(miner_pid); then
+        sleep 1
+        a_pid=$(miner_pid) ||
+            { printf 'RECOVERY_GAGAL probe_pid stamp=%s\n' "$stamp" >&2; die "$*"; }
+    fi
+    if ! a_count=$(miner_count); then
+        sleep 1
+        a_count=$(miner_count) ||
+            { printf 'RECOVERY_GAGAL probe_ps stamp=%s\n' "$stamp" >&2; die "$*"; }
+    fi
+    if [ "$a_pid" != 0 ] || [ "$a_count" -ne 0 ]; then
+        printf 'RECOVERY_GAGAL miner_masih_hidup pid=%s count=%s stamp=%s\n' \
+            "$a_pid" "$a_count" "$stamp" >&2
+        die "$*"
+    fi
     resume_old_config
     die "$*"
 }
@@ -227,6 +248,9 @@ remote_switch() {
     [ ! -L "$CONF" ] || die "config berupa symlink; tidak didukung: $CONF"
     if sudo -n cat "$CONF" | grep -q '\\$'; then
         die 'config memakai continuation baris; tidak didukung'
+    fi
+    if sudo -n cat "$CONF" | grep -q '"' || sudo -n cat "$CONF" | grep -q "'"; then
+        die 'config memakai tanda kutip; tidak didukung'
     fi
     live_state=$(systemctl is-active "$SVC" 2>/dev/null || true)
     [ "$live_state" = active ] || die "$SVC bukan active sebelum switch"
@@ -320,13 +344,27 @@ remote_switch() {
 # pra-rollback bila host sebelumnya memang aktif. Bila pemulihan juga gagal,
 # file $pre dipertahankan agar operator masih punya salinannya.
 rollback_recover() {
-    if [ "$live_state" = active ] && install_config_atomic "$1"; then
+    if ! sudo -n systemctl stop "$SVC" >/dev/null 2>&1; then
+        die "config historis gagal; stop untuk pemulihan gagal, salinan pra-rollback di $1"
+    fi
+    rp=$(miner_pid || echo -1)
+    rc=$(miner_count || echo -1)
+    if [ "$rp" != 0 ] || [ "$rc" -ne 0 ]; then
+        die "config historis gagal; miner masih hidup (pid=$rp count=$rc), salinan pra-rollback di $1"
+    fi
+    if ! install_config_atomic "$1"; then
+        die "config historis gagal; pemulihan config gagal, salinan pra-rollback di $1"
+    fi
+    if [ "$live_state" = active ]; then
         if sudo -n systemctl start "$SVC"; then
             sudo -n rm -f "$1"
             die 'config historis gagal; config pra-rollback dipulihkan dan miner dijalankan'
         fi
+        sudo -n rm -f "$1"
+        die 'config historis gagal; config pra-rollback dipasang tetapi start gagal'
     fi
-    die "config historis gagal; config pra-rollback disimpan di $1"
+    sudo -n rm -f "$1"
+    die 'config historis gagal; config pra-rollback dipulihkan (host tetap nonaktif)'
 }
 
 remote_rollback() {
@@ -335,6 +373,9 @@ remote_rollback() {
     # Lock diambil sebelum cek snapshot: rollback yang berjalan bersamaan
     # dengan switch harus ditolak sebagai "sedang sibuk", bukan NO_SNAPSHOT.
     lock_acquire
+    # Bedakan "tidak ada snapshot" dari kegagalan sudo: exit 3 membuat
+    # controller melewati host ini, jadi hanya dipakai bila memang absen.
+    sudo -n cat /dev/null >/dev/null 2>&1 || die 'sudo -n tidak tersedia; snapshot tidak dapat diperiksa'
     if ! sudo -n test -f "$bd/miner.env"; then
         # Host yang belum pernah di-switch dengan stamp ini: bukan kegagalan.
         printf 'NO_SNAPSHOT stamp=%s\n' "$stamp"
@@ -346,6 +387,10 @@ remote_rollback() {
     # Simpan config dan state yang sekarang supaya host tidak ditinggal mati
     # atau tiba-tiba menyala bila config historis gagal start.
     live_state=$(systemctl is-active "$SVC" 2>/dev/null || true)
+    case $live_state in
+        active|inactive) ;;
+        *) die "state live tidak stabil: $live_state; rollback dibatalkan" ;;
+    esac
     pre=$(sudo -n mktemp "${CONF}.XXXXXX") || die 'gagal membuat file sementara rollback'
     if ! sudo -n cp -a "$CONF" "$pre"; then
         sudo -n rm -f "$pre"
@@ -377,7 +422,6 @@ remote_rollback() {
     if [ "$state" = active ]; then
         rollback_start=$(date +%s)
         if ! sudo -n systemctl start "$SVC"; then
-            sudo -n systemctl stop "$SVC" >/dev/null 2>&1 || true
             rollback_recover "$pre"
         fi
         rpid=
@@ -388,9 +432,15 @@ remote_rollback() {
             i=$((i + 1))
             sleep 1
         done
-        restored_algo=$(sudo -n cat "$CONF" | sed -n 's/^ALGO=//p' | head -n 1)
-        if [ -z "$rpid" ] || ! wait_ready "$rpid" "${restored_algo:-randomy}" 60 "$rollback_start"; then
-            sudo -n systemctl stop "$SVC" >/dev/null 2>&1 || true
+        # systemd memakai assignment terakhir; samakan dengan itu.
+        restored_algo=$(sudo -n cat "$CONF" | sed -n 's/^[[:space:]]*ALGO=//p' | tail -n 1)
+        if [ -z "$rpid" ] || [ "$rpid" -le 0 ] ||
+           ! wait_ready "$rpid" "${restored_algo:-randomy}" 60 "$rollback_start"; then
+            rollback_recover "$pre"
+        fi
+        rfinal=$(miner_pid || echo -1)
+        rcount=$(miner_count || echo -1)
+        if [ "$rfinal" != "$rpid" ] || [ "$rcount" -ne 1 ]; then
             rollback_recover "$pre"
         fi
     fi
@@ -488,6 +538,10 @@ if [ "$MODE" = verify-bloz ]; then
     now=$(date +%s)
     failed=0
     for worker in $worker_list; do
+        old_present=$(printf '%s\n' "$first" | jq -r --arg w "$worker" \
+            '[.miners[] | select(.name == $w)] | length') ||
+            die 'JSON BLOZ tidak valid'
+        case $old_present in ''|*[!0-9]*) die "respons BLOZ tidak valid untuk $worker" ;; esac
         old=$(printf '%s\n' "$first" | jq -r --arg w "$worker" \
             '[.miners[] | select(.name == $w) | (.last_share // 0)] | max // 0') ||
             die 'JSON BLOZ tidak valid'
@@ -499,6 +553,10 @@ if [ "$MODE" = verify-bloz ]; then
         fi
         if [ "$latest" -eq 0 ]; then
             printf '%s MISSING_OR_NO_SHARE\n' "$worker"
+            failed=1
+        elif [ "$old_present" -eq 0 ]; then
+            # Tanpa baseline, kenaikan tidak bisa dibuktikan.
+            printf '%s NO_BASELINE\n' "$worker"
             failed=1
         elif [ "$latest" -le "$old" ]; then
             printf '%s NO_NEW_SHARE\n' "$worker"
