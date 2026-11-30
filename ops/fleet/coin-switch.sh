@@ -39,6 +39,8 @@ valid_pool() {
     case $_vp_port in ''|*[!0-9]*) return 1 ;; esac
     _vp_port=$(printf '%s' "$_vp_port" | sed 's/^0*//')
     [ -n "$_vp_port" ] || return 1
+    # Di atas 5 digit, `[` bisa error dan jatuh ke return 0.
+    [ "${#_vp_port}" -le 5 ] || return 1
     if [ "$_vp_port" -lt 1 ] || [ "$_vp_port" -gt 65535 ]; then
         return 1
     fi
@@ -98,7 +100,7 @@ restore_snapshot() {
         printf 'RECOVERY_GAGAL miner_masih_hidup pid=%s count=%s stamp=%s\n' "$r_pid" "$r_count" "$r_stamp" >&2
         return 1
     fi
-    if ! sudo -n install -m 0600 "$SWITCH_ROOT-$r_stamp/miner.env" "$CONF"; then
+    if ! install_config_atomic "$SWITCH_ROOT-$r_stamp/miner.env"; then
         printf 'RECOVERY_GAGAL restore_config stamp=%s\n' "$r_stamp" >&2
         return 1
     fi
@@ -123,11 +125,29 @@ restore_snapshot() {
 # Kegagalan setelah service berhenti tetapi sebelum config baru terpasang:
 # config lama masih utuh, jadi miner lama harus dijalankan kembali.
 resume_old_config() {
+    # Host yang memang sengaja dimatikan tidak boleh dinyalakan oleh pemulihan.
+    if [ "${live_state:-active}" != active ]; then
+        printf 'RECOVERY_OK tetap-nonaktif stamp=%s\n' "$stamp" >&2
+        return 0
+    fi
     if sudo -n systemctl start "$SVC" >/dev/null 2>&1; then
         printf 'RECOVERY_OK start-config-lama stamp=%s\n' "$stamp" >&2
     else
         printf 'RECOVERY_GAGAL start-config-lama stamp=%s\n' "$stamp" >&2
     fi
+}
+
+# Pasang config secara atomik: tulis ke file sementara di direktori yang sama,
+# lalu rename. `install` langsung ke tujuan bisa meninggalkan file separuh.
+install_config_atomic() {
+    _ic_src=$1
+    _ic_tmp=$(sudo -n mktemp "${CONF}.XXXXXX") || return 1
+    if ! sudo -n cp "$_ic_src" "$_ic_tmp" || ! sudo -n chown root:root "$_ic_tmp" ||
+       ! sudo -n chmod 0600 "$_ic_tmp" || ! sudo -n mv -f "$_ic_tmp" "$CONF"; then
+        sudo -n rm -f "$_ic_tmp"
+        return 1
+    fi
+    return 0
 }
 
 abort_switch() {
@@ -168,6 +188,27 @@ remote_preflight() {
     printf 'PREFLIGHT_OK version=%s pid=%s\n' "$version" "$pid"
 }
 
+# Kesiapan dibatasi ke PID dan waktu mulai invocation ini; log PID lama tidak
+# boleh memenuhi syarat. BLOZ butuh "miner jalan" karena "Dataset siap" muncul
+# sebelum VM dan worker dibuat.
+wait_ready() {
+    wr_pid=$1
+    wr_algo=$2
+    wr_deadline=$(( $(date +%s) + $3 ))
+    while [ "$(date +%s)" -lt "$wr_deadline" ]; do
+        wr_logs=$(sudo -n journalctl -u "$SVC" _PID="$wr_pid" --since "@$4" \
+            --no-pager -o cat 2>/dev/null || true)
+        if printf '%s\n' "$wr_logs" | grep -Eqi 'login pool OK|Authorized as|Pool login OK' &&
+           printf '%s\n' "$wr_logs" | grep -q 'Dataset siap'; then
+            if [ "$wr_algo" != bloz ] || printf '%s\n' "$wr_logs" | grep -q 'miner jalan'; then
+                return 0
+            fi
+        fi
+        sleep 2
+    done
+    return 1
+}
+
 remote_switch() {
     algo=$1
     pool=$2
@@ -179,9 +220,16 @@ remote_switch() {
     [ -n "$wait_s" ] || die 'wait_s harus lebih dari nol'
     [ "$wait_s" -le 3600 ] || die 'wait_s terlalu besar (maksimum 3600)'
 
+    # Lock diambil sebelum pengecekan state: rollback atau switch lain tidak
+    # boleh menyela di antara pengecekan dan snapshot.
+    lock_acquire
     [ -f "$CONF" ] || die "config tidak ditemukan: $CONF"
     [ ! -L "$CONF" ] || die "config berupa symlink; tidak didukung: $CONF"
-    [ "$(systemctl is-active "$SVC" 2>/dev/null || true)" = active ] || die "$SVC bukan active sebelum switch"
+    if sudo -n cat "$CONF" | grep -q '\\$'; then
+        die 'config memakai continuation baris; tidak didukung'
+    fi
+    live_state=$(systemctl is-active "$SVC" 2>/dev/null || true)
+    [ "$live_state" = active ] || die "$SVC bukan active sebelum switch"
     check_binary
     pid=$(miner_pid) || die 'tidak dapat membaca MainPID'
     count=$(miner_count) || die 'tidak dapat menghitung proses miner'
@@ -189,11 +237,10 @@ remote_switch() {
         die "miner tidak tunggal (MainPID=$pid count=$count)"
     fi
 
-    lock_acquire
     [ ! -e "$SWITCH_ROOT-$stamp" ] || die "snapshot sudah ada: $stamp"
     sudo -n install -d -m 0700 "$SWITCH_ROOT-$stamp" || die 'gagal membuat snapshot'
     sudo -n cp -a "$CONF" "$SWITCH_ROOT-$stamp/miner.env" || die 'gagal backup config'
-    state=$(systemctl is-active "$SVC" 2>/dev/null || true)
+    state=$live_state
     printf '%s\n' "$state" | sudo -n tee "$SWITCH_ROOT-$stamp/service.state" >/dev/null ||
         die 'gagal simpan state service'
     sudo -n chmod 0600 "$SWITCH_ROOT-$stamp/service.state" || die 'gagal set permission snapshot'
@@ -255,23 +302,7 @@ remote_switch() {
         recover_or_report 'proses target tidak muncul' "$stamp"
     fi
 
-    deadline=$(( $(date +%s) + wait_s ))
-    ready=0
-    while [ "$(date +%s)" -lt "$deadline" ]; do
-        logs=$(sudo -n journalctl -u "$SVC" _PID="$pid" --since "@$switch_start" \
-            --no-pager -o cat 2>/dev/null || true)
-        if printf '%s\n' "$logs" | grep -Eqi 'login pool OK|Authorized as|Pool login OK' &&
-           printf '%s\n' "$logs" | grep -q 'Dataset siap'; then
-            # BLOZ menulis "Dataset siap" sebelum VM dibuat; "miner jalan"
-            # baru muncul setelah worker dan ioThread berhasil start.
-            if [ "$algo" != bloz ] || printf '%s\n' "$logs" | grep -q 'miner jalan'; then
-                ready=1
-                break
-            fi
-        fi
-        sleep 2
-    done
-    if [ "$ready" -ne 1 ]; then
+    if ! wait_ready "$pid" "$algo" "$wait_s" "$switch_start"; then
         recover_or_report 'target belum siap' "$stamp"
     fi
     final_pid=$(miner_pid || echo 0)
@@ -283,6 +314,19 @@ remote_switch() {
         recover_or_report "jumlah proses miner tidak tunggal (count=$final_count)" "$stamp"
     fi
     printf 'SWITCH_OK stamp=%s algo=%s version=%s pid=%s\n' "$stamp" "$algo" "$version" "$pid"
+}
+
+# Config historis gagal hidup atau tidak siap: pasang kembali config
+# pra-rollback bila host sebelumnya memang aktif. Bila pemulihan juga gagal,
+# file $pre dipertahankan agar operator masih punya salinannya.
+rollback_recover() {
+    if [ "$live_state" = active ] && install_config_atomic "$1"; then
+        if sudo -n systemctl start "$SVC"; then
+            sudo -n rm -f "$1"
+            die 'config historis gagal; config pra-rollback dipulihkan dan miner dijalankan'
+        fi
+    fi
+    die "config historis gagal; config pra-rollback disimpan di $1"
 }
 
 remote_rollback() {
@@ -299,8 +343,9 @@ remote_rollback() {
     state=$(sudo -n cat "$bd/service.state" 2>/dev/null) || die 'state service tidak terbaca'
     case $state in active|inactive) ;; *) die "state service tidak valid: $state" ;; esac
 
-    # Simpan config yang sekarang supaya host tidak ditinggal mati bila config
-    # historis gagal start.
+    # Simpan config dan state yang sekarang supaya host tidak ditinggal mati
+    # atau tiba-tiba menyala bila config historis gagal start.
+    live_state=$(systemctl is-active "$SVC" 2>/dev/null || true)
     pre=$(sudo -n mktemp "${CONF}.XXXXXX") || die 'gagal membuat file sementara rollback'
     if ! sudo -n cp -a "$CONF" "$pre"; then
         sudo -n rm -f "$pre"
@@ -324,21 +369,29 @@ remote_rollback() {
         sudo -n rm -f "$pre"
         die "miner masih hidup (MainPID=$pid count=$count); rollback dibatalkan"
     fi
-    if ! sudo -n install -m 0600 "$bd/miner.env" "$CONF"; then
+    if ! install_config_atomic "$bd/miner.env"; then
         sudo -n rm -f "$pre"
         resume_old_config
         die 'restore config gagal; config lama tetap'
     fi
     if [ "$state" = active ]; then
+        rollback_start=$(date +%s)
         if ! sudo -n systemctl start "$SVC"; then
-            # Config historis gagal hidup: pasang kembali config pra-rollback
-            # supaya host tetap mining, lalu laporkan dengan jujur.
-            if sudo -n install -m 0600 "$pre" "$CONF" && sudo -n systemctl start "$SVC"; then
-                sudo -n rm -f "$pre"
-                die 'start config historis gagal; config pra-rollback dipulihkan dan miner dijalankan'
-            fi
-            sudo -n rm -f "$pre"
-            die 'start config historis gagal; config pra-rollback juga gagal dijalankan'
+            sudo -n systemctl stop "$SVC" >/dev/null 2>&1 || true
+            rollback_recover "$pre"
+        fi
+        rpid=
+        i=0
+        while [ "$i" -lt 15 ]; do
+            rpid=$(miner_pid 2>/dev/null || true)
+            [ -n "$rpid" ] && [ "$rpid" -gt 0 ] && break
+            i=$((i + 1))
+            sleep 1
+        done
+        restored_algo=$(sudo -n cat "$CONF" | sed -n 's/^ALGO=//p' | head -n 1)
+        if [ -z "$rpid" ] || ! wait_ready "$rpid" "${restored_algo:-randomy}" 60 "$rollback_start"; then
+            sudo -n systemctl stop "$SVC" >/dev/null 2>&1 || true
+            rollback_recover "$pre"
         fi
     fi
     sudo -n rm -f "$pre"
@@ -366,6 +419,7 @@ wallet=
 canary=
 stamp=
 only=
+only_set=0
 workers=
 dry=0
 max_age=1800
@@ -383,7 +437,7 @@ while [ $# -gt 0 ]; do
         --hosts) HOSTS_FILE=${2:-}; shift 2 ;;
         --canary) canary=${2:-}; shift 2 ;;
         --stamp) stamp=${2:-}; shift 2 ;;
-        --only) only=${2:-}; shift 2 ;;
+        --only) only=${2:-}; only_set=1; shift 2 ;;
         --workers) workers=${2:-}; shift 2 ;;
         --max-age) max_age=${2:-}; shift 2 ;;
         --sample-interval) sample_interval=${2:-}; shift 2 ;;
@@ -392,6 +446,11 @@ while [ $# -gt 0 ]; do
         *) die "opsi tidak dikenal: $1" ;;
     esac
 done
+
+if [ "$only_set" -eq 1 ]; then
+    # --only kosong berarti "semua host" bagi loop rollback; tolak eksplisit.
+    valid_atom "$only" || die '--only butuh nama worker yang valid'
+fi
 
 if [ "$MODE" = verify-bloz ]; then
     [ "$dry" -eq 0 ] || die '--dry-run tidak berlaku untuk verify-bloz'
@@ -402,9 +461,11 @@ if [ "$MODE" = verify-bloz ]; then
     case $max_age in ''|*[!0-9]*) die '--max-age harus integer positif' ;; esac
     max_age=$(printf '%s' "$max_age" | sed 's/^0*//')
     [ -n "$max_age" ] || die '--max-age harus lebih dari nol'
+    [ "${#max_age}" -le 5 ] || die '--max-age terlalu besar'
     case $sample_interval in ''|*[!0-9]*) die '--sample-interval harus integer positif' ;; esac
     sample_interval=$(printf '%s' "$sample_interval" | sed 's/^0*//')
     [ -n "$sample_interval" ] || die '--sample-interval harus lebih dari nol'
+    [ "${#sample_interval}" -le 4 ] || die '--sample-interval terlalu besar'
 
     worker_list=
     worker_n=0
@@ -420,7 +481,7 @@ if [ "$MODE" = verify-bloz ]; then
     first=$(curl -fsS -A 'Mozilla/5.0' --max-time 15 "$endpoint") || die 'gagal mengambil walletEx BLOZ'
     printf '%s\n' "$first" | jq -e '.miners | type == "array"' >/dev/null ||
         die 'respons BLOZ tidak memiliki miners[]'
-    sleep "$sample_interval"
+    sleep "$sample_interval" || die 'gagal menunggu sampel kedua'
     second=$(curl -fsS -A 'Mozilla/5.0' --max-time 15 "$endpoint") || die 'gagal mengambil sampel kedua walletEx BLOZ'
     printf '%s\n' "$second" | jq -e '.miners | type == "array"' >/dev/null ||
         die 'respons BLOZ kedua tidak memiliki miners[]'

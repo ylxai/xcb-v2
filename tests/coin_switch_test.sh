@@ -161,7 +161,7 @@ if sh "$script" switch --algo randomy --pool pool.example:8008 --wallet xcbwalle
 fi
 
 write_inventory "$tmp/dupn"
-printf 'fl|other\n' >> "$tmp/dupn"
+sed -i 's/^agents-4|agents-4$/fl|agents-4/' "$tmp/dupn"
 if sh "$script" switch --algo bloz --pool p:1 --wallet w --hosts "$tmp/dupn" \
     --canary fl --dry-run >/dev/null 2>&1; then
     fail 'accepted duplicate worker'
@@ -186,7 +186,7 @@ if sh "$script" switch --algo unknown --pool p:1 --wallet w --hosts "$tmp/hosts"
     fail 'accepted unsupported algorithm'
 fi
 for badpool in 'bad pool' ':' 'pool.example' 'pool.example:abc' 'pool.example:0' \
-               'pool.example:99999'; do
+               'pool.example:99999' 'pool.example:999999999999999999999999'; do
     if sh "$script" switch --algo bloz --pool "$badpool" --wallet w --hosts "$tmp/hosts" \
         --canary fl --dry-run >/dev/null 2>&1; then
         fail "accepted invalid pool: $badpool"
@@ -265,14 +265,18 @@ out=$(sh "$script" verify-bloz --wallet bzaddress --workers "$tmp/workers-ok" \
     --max-age 1800 --sample-interval 1) || fail 'healthy workers were not accepted'
 assert_contains "$out" 'fl SHARE_ADVANCED'
 
-if sh "$script" verify-bloz --wallet bzaddress --workers "$tmp/workers" \
+: > "$tmp/curl.count"
+if sh "$script" verify-bloz --wallet bzaddress --workers "$tmp/workers-ok" \
     --sample-interval 00 >/dev/null 2>&1; then
     fail 'accepted --sample-interval 00'
 fi
-if sh "$script" verify-bloz --wallet bzaddress --workers "$tmp/workers" \
+[ ! -s "$tmp/curl.count" ] || fail 'invalid --sample-interval still called the pool'
+: > "$tmp/curl.count"
+if sh "$script" verify-bloz --wallet bzaddress --workers "$tmp/workers-ok" \
     --dry-run >/dev/null 2>&1; then
     fail 'verify-bloz accepted --dry-run'
 fi
+[ ! -s "$tmp/curl.count" ] || fail 'verify-bloz --dry-run still called the pool'
 
 printf '# hanya komentar\n' > "$tmp/empty-workers"
 if sh "$script" verify-bloz --wallet bzaddress --workers "$tmp/empty-workers" \
@@ -553,6 +557,9 @@ assert_contains "$out" 'rollback: 10 dipulihkan, 0 tanpa snapshot, 1 gagal'
 
 if sh "$script" rollback --hosts "$tmp/hosts" --stamp S1 --only nothere >/dev/null 2>&1; then
     fail 'unknown --only worker returned success'
+fi
+if sh "$script" rollback --hosts "$tmp/hosts" --stamp S1 --only '' >/dev/null 2>&1; then
+    fail 'empty --only was accepted'
 fi
 [ "$(grep -c ' rollback ' "$MOCK_SSH_LOG")" -eq 11 ] || fail 'rollback did not contact every host once'
 
