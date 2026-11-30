@@ -120,11 +120,14 @@ fi
 [ -f ops/systemd/syscached.service ] || die "ops/systemd/syscached.service tidak ada (clone tidak lengkap?)"
 [ -f ops/fleet/install.sh ] || die "ops/fleet/install.sh tidak ada (clone tidak lengkap?)"
 
-# install.sh hanya menulis /etc/sysd/miner.env bila --wallet diberikan. Tanpa
-# itu, --algo/--pool/--worker/--threads diam-diam diabaikan pada host yang
-# sudah punya config — lebih baik berhenti daripada menjalankan config lama.
-if [ -f /etc/sysd/miner.env ] && [ -z "$WALLET" ] && [ -n "$ALGO$POOL$WORKER$THREADS" ]; then
-    die "/etc/sysd/miner.env sudah ada; --algo/--pool/--worker/--threads hanya ditulis ulang dengan --wallet <alamat> --force"
+# install.sh hanya menulis /etc/sysd/miner.env bila --wallet diberikan, dan
+# lebih dulu memigrasikan /etc/xcb/miner.env lama ke path baru. Tanpa --wallet,
+# --algo/--pool/--worker/--threads diam-diam diabaikan pada host yang sudah
+# punya config (baru maupun legacy) — lebih baik berhenti daripada menjalankan
+# config lama.
+if { [ -f /etc/sysd/miner.env ] || [ -f /etc/xcb/miner.env ]; } &&
+   [ -z "$WALLET" ] && [ -n "$ALGO$POOL$WORKER$THREADS" ]; then
+    die "config miner sudah ada (/etc/sysd/miner.env atau /etc/xcb/miner.env); --algo/--pool/--worker/--threads hanya ditulis ulang dengan --wallet <alamat> --force"
 fi
 
 info "algo=${ALGO:-conn (default)} pool=${POOL:-default per algo} worker=${WORKER:-hostname} threads=${THREADS:-nproc}"
