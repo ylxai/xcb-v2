@@ -611,6 +611,29 @@ cmp -s "$XCB_MINER_ENV" "$tmp/live-before-roll3" ||
 [ "$(cut -d' ' -f1 "$MOCK_SVC_STATE")" = active ] ||
     fail 'rollback recovery did not restart the miner'
 
+# Sinyal saat rollback menunggu kesiapan: miner harus berhenti dulu, config
+# pra-rollback dipasang, lalu service dijalankan lagi.
+mkdir -p "$XCB_SWITCH_ROOT-ROLLSIG"
+printf 'ALGO=randomy\nPOOL=old:1\nWALLET=oldwallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_SWITCH_ROOT-ROLLSIG/miner.env"
+printf 'active\n' > "$XCB_SWITCH_ROOT-ROLLSIG/service.state"
+printf 'ALGO=bloz\nPOOL=live:9\nWALLET=livewallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_MINER_ENV"
+cp "$XCB_MINER_ENV" "$tmp/live-before-sig"
+printf 'active 4242\n' > "$MOCK_SVC_STATE"
+set +e
+MOCK_JOURNAL_READY=0 XCB_SWITCH_REMOTE=1 sh "$script" rollback ROLLSIG \
+    >"$tmp/sig.out" 2>&1 &
+sig_pid=$!
+sleep 2
+kill -TERM "$sig_pid" 2>/dev/null
+wait "$sig_pid"
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'interrupted rollback returned success'
+cmp -s "$XCB_MINER_ENV" "$tmp/live-before-sig" ||
+    fail 'interrupted rollback left the wrong config'
+[ "$(cut -d' ' -f1 "$MOCK_SVC_STATE")" = active ] ||
+    fail 'interrupted rollback did not restore the service'
+
 printf 'ALGO=bloz\nPOOL=live:9\nWALLET=livewallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_MINER_ENV"
 cp "$XCB_MINER_ENV" "$tmp/live-before-stopfail"
 printf 'active 4242\n' > "$MOCK_SVC_STATE"

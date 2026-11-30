@@ -92,13 +92,26 @@ interrupted() {
         stopped|applied)
             if [ "${action:-}" = rollback ] && [ -n "${pre:-}" ] &&
                sudo -n test -f "$pre"; then
-                # Rollback terputus: kembalikan keadaan sebelum rollback.
+                # Rollback terputus: hentikan miner dulu, supaya config yang
+                # dipasang kembali tidak berbeda dari yang masih berjalan.
                 printf 'INTERRUPTED: memulihkan config pra-rollback\n' >&2
-                if install_config_atomic "$pre"; then
+                stop_ok=0
+                if sudo -n systemctl stop "$SVC" >/dev/null 2>&1; then
+                    stop_ok=1
+                else
+                    ip=$(miner_pid || echo -1)
+                    ic=$(miner_count || echo -1)
+                    if [ "$ip" = 0 ] && [ "$ic" -eq 0 ]; then
+                        stop_ok=1
+                    fi
+                fi
+                if [ "$stop_ok" -eq 1 ] && install_config_atomic "$pre"; then
                     sudo -n rm -f "$pre"
                     if [ "$live_state" = active ]; then
                         sudo -n systemctl start "$SVC" || true
                     fi
+                else
+                    printf 'INTERRUPTED: miner masih hidup; config pra-rollback di %s\n' "$pre" >&2
                 fi
             else
                 printf 'INTERRUPTED: memulihkan snapshot %s\n' "$stamp" >&2
