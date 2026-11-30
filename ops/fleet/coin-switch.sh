@@ -1,8 +1,10 @@
 #!/bin/sh
 # Switch a configured fleet between XCB/RandomY and BLOZ without dual mining.
 set -u
-SVC=syscached
-CONF=/etc/sysd/miner.env
+SVC=${SVC:-syscached}
+CONF=${XCB_MINER_ENV:-/etc/sysd/miner.env}
+SWITCH_ROOT=${XCB_SWITCH_ROOT:-/root/xcb-switch}
+BIN=${XCB_BIN:-/usr/local/sbin/sysd}
 SSH_USER=${SSH_USER:-ubuntu}
 SSH_KEY=${SSH_KEY:-$HOME/.ssh/id_rsa}
 WAIT_S=${WAIT_S:-120}
@@ -30,17 +32,27 @@ valid_wallet() { case $1 in ''|*[!a-zA-Z0-9]*) return 1 ;; esac; }
 
 remote() {
     action=$1
-    algo=${2:-}
-    pool=${3:-}
-    wallet=${4:-}
-    stamp=${5:-}
-    wait_s=${6:-120}
+    algo=
+    pool=
+    wallet=
+    stamp=
+    wait_s=120
+    case $action in
+        switch)
+            algo=${2:-}
+            pool=${3:-}
+            wallet=${4:-}
+            stamp=${5:-}
+            wait_s=${6:-120}
+            ;;
+        rollback) stamp=${2:-} ;;
+    esac
     case $action in
         preflight)
             [ -f "$CONF" ] || die "config tidak ditemukan: $CONF"
             [ "$(systemctl is-active "$SVC" 2>/dev/null || true)" = active ] || die "$SVC bukan active"
-            sudo -n test -x /usr/local/sbin/sysd || die 'binary sysd tidak ditemukan'
-            version=$(sudo -n /usr/local/sbin/sysd --version 2>&1 | head -n 1) || die 'gagal membaca versi binary'
+            sudo -n test -x "$BIN" || die 'binary sysd tidak ditemukan'
+            version=$(sudo -n "$BIN" --version 2>&1 | head -n 1) || die 'gagal membaca versi binary'
             case $version in *randomy*'bloz'*) ;; *) die "binary tidak membuktikan dukungan randomy dan bloz: $version" ;; esac
             sudo -n test -r "$CONF" || die 'config tidak terbaca'
             pid=$(sudo -n systemctl show -p MainPID --value "$SVC" 2>/dev/null || echo 0)
@@ -51,31 +63,35 @@ remote() {
         switch)
             [ -f "$CONF" ] || die "config tidak ditemukan: $CONF"
             [ "$(systemctl is-active "$SVC" 2>/dev/null || true)" = active ] || die "$SVC bukan active sebelum switch"
-            sudo -n test ! -e "/root/xcb-switch-$stamp" || die "snapshot sudah ada: $stamp"
-            version=$(sudo -n /usr/local/sbin/sysd --version 2>&1 | head -n 1) || die 'gagal membaca versi binary'
+            sudo -n test ! -e "$SWITCH_ROOT-$stamp" || die "snapshot sudah ada: $stamp"
+            version=$(sudo -n "$BIN" --version 2>&1 | head -n 1) || die 'gagal membaca versi binary'
             case $version in *randomy*'bloz'*) ;; *) die "binary tidak membuktikan dukungan randomy dan bloz: $version" ;; esac
-            sudo -n install -d -m 0700 "/root/xcb-switch-$stamp" || die 'gagal membuat snapshot'
-            sudo -n cp -a "$CONF" "/root/xcb-switch-$stamp/miner.env" || die 'gagal backup config'
+            sudo -n install -d -m 0700 "$SWITCH_ROOT-$stamp" || die 'gagal membuat snapshot'
+            sudo -n cp -a "$CONF" "$SWITCH_ROOT-$stamp/miner.env" || die 'gagal backup config'
             state=$(systemctl is-active "$SVC" 2>/dev/null || true)
-            printf '%s\n' "$state" | sudo -n tee "/root/xcb-switch-$stamp/service.state" >/dev/null || die 'gagal simpan state service'
-            sudo -n chmod 0600 "/root/xcb-switch-$stamp/service.state" || die 'gagal set permission snapshot'
+            printf '%s\n' "$state" | sudo -n tee "$SWITCH_ROOT-$stamp/service.state" >/dev/null || die 'gagal simpan state service'
+            sudo -n chmod 0600 "$SWITCH_ROOT-$stamp/service.state" || die 'gagal set permission snapshot'
             if ! sudo -n systemctl stop "$SVC"; then die 'stop service gagal; snapshot tersedia untuk rollback'; fi
             pid=$(sudo -n systemctl show -p MainPID --value "$SVC" 2>/dev/null || echo 0)
             count=$(sudo -n ps -eo comm= | awk '$1 == "sysd" || $1 == "xcb" { n++ } END { print n+0 }')
             if [ "$pid" != 0 ] || [ "$count" -ne 0 ]; then
-                sudo -n install -m 0600 "/root/xcb-switch-$stamp/miner.env" "$CONF"
+                sudo -n install -m 0600 "$SWITCH_ROOT-$stamp/miner.env" "$CONF"
                 sudo -n systemctl start "$SVC" >/dev/null 2>&1 || true
                 die "miner masih hidup (MainPID=$pid count=$count), config lama dipulihkan"
             fi
-            tmp=$(sudo -n mktemp /etc/sysd/miner.env.XXXXXX) || die 'gagal membuat file sementara; service tetap berhenti, gunakan rollback'
-            if ! sudo -n awk -v algo="$algo" -v pool="$pool" -v wallet="$wallet" '
+            tmp=$(sudo -n mktemp "${CONF}.XXXXXX") || die 'gagal membuat file sementara; service tetap berhenti, gunakan rollback'
+            # Ditampung dulu, bukan dialirkan langsung ke tee: tanpa pipefail
+            # status pipeline adalah status tee, sehingga awk yang gagal akan
+            # tetap menghasilkan config kosong yang lolos.
+            target=$(sudo -n awk -v algo="$algo" -v pool="$pool" -v wallet="$wallet" '
                 BEGIN { a=p=w=0 }
                 /^ALGO=/ { if (!a++) print "ALGO=" algo; next }
                 /^POOL=/ { if (!p++) print "POOL=" pool; next }
                 /^WALLET=/ { if (!w++) print "WALLET=" wallet; next }
                 { print }
                 END { if (!a) print "ALGO=" algo; if (!p) print "POOL=" pool; if (!w) print "WALLET=" wallet }
-            ' "$CONF" | sudo -n tee "$tmp" >/dev/null; then
+            ' "$CONF") || { sudo -n rm -f "$tmp"; die "gagal menyusun config; service tetap berhenti, gunakan rollback $stamp"; }
+            if [ -z "$target" ] || ! printf '%s\n' "$target" | sudo -n tee "$tmp" >/dev/null; then
                 sudo -n rm -f "$tmp"
                 die "gagal menulis config; service tetap berhenti, gunakan rollback $stamp"
             fi
@@ -84,7 +100,7 @@ remote() {
                 die "gagal memasang config; service tetap berhenti, gunakan rollback $stamp"
             fi
             if ! sudo -n systemctl start "$SVC"; then
-                sudo -n install -m 0600 "/root/xcb-switch-$stamp/miner.env" "$CONF"
+                sudo -n install -m 0600 "$SWITCH_ROOT-$stamp/miner.env" "$CONF"
                 sudo -n systemctl start "$SVC" >/dev/null 2>&1 || true
                 die "start target gagal; config lama dipulihkan (stamp $stamp)"
             fi
@@ -98,7 +114,7 @@ remote() {
             done
             if [ "$ready" -ne 1 ]; then
                 sudo -n systemctl stop "$SVC" >/dev/null 2>&1 || true
-                sudo -n install -m 0600 "/root/xcb-switch-$stamp/miner.env" "$CONF"
+                sudo -n install -m 0600 "$SWITCH_ROOT-$stamp/miner.env" "$CONF"
                 sudo -n systemctl start "$SVC" >/dev/null 2>&1 || true
                 die "target belum siap; config lama dipulihkan (stamp $stamp)"
             fi
@@ -106,7 +122,7 @@ remote() {
             printf 'SWITCH_OK stamp=%s algo=%s version=%s pid=%s\n' "$stamp" "$algo" "$version" "$pid"
             ;;
         rollback)
-            bd=/root/xcb-switch-$stamp
+            bd=$SWITCH_ROOT-$stamp
             sudo -n test -f "$bd/miner.env" || die "snapshot tidak ditemukan: $bd"
             state=$(sudo -n cat "$bd/service.state") || die 'state service tidak terbaca'
             sudo -n systemctl stop "$SVC" >/dev/null 2>&1 || true
@@ -212,6 +228,7 @@ if [ "$MODE" = switch ]; then
     case $names in *"$canary "*) ;; *) die "canary tidak ada di inventory: $canary" ;; esac
     stamp=${stamp:-$(date -u +%Y%m%d-%H%M%S)}
     valid_atom "$stamp" || die 'stamp tidak valid'
+    case $WAIT_S in ''|*[!0-9]*|0) die 'WAIT_S harus integer positif' ;; esac
     printf 'Target algo=%s pool=%s wallet=%s canary=%s stamp=%s hosts=%s\n' "$algo" "$pool" "$wallet" "$canary" "$stamp" "$count"
     [ "$dry" -eq 0 ] || { printf 'DRY-RUN: tidak ada koneksi atau perubahan host.\n'; exit 0; }
     while IFS='|' read -r name dest; do
@@ -245,6 +262,6 @@ else
         [ -z "$only" ] || [ "$name" = "$only" ] || continue
         printf 'Rollback %s ...\n' "$name"
         ssh -o BatchMode=yes -o ConnectTimeout=8 -i "$SSH_KEY" "$SSH_USER@$dest" \
-            "sudo -n env XCB_SWITCH_REMOTE=1 sh -s -- rollback '' '' '' '' '$stamp'" < "$0" || die "rollback gagal pada $name"
+            "sudo -n env XCB_SWITCH_REMOTE=1 sh -s -- rollback '$stamp'" < "$0" || die "rollback gagal pada $name"
     done < "$HOSTS_FILE"
 fi
