@@ -234,17 +234,17 @@ WAIT_S=08 sh "$script" switch --algo bloz --pool p:1 --wallet w \
 now=$(date +%s)
 cat > "$tmp/first.json" <<EOF
 {"miners":[
- {"name":"fl","last_share":$((now - 120))},
- {"name":"worker2","last_share":$((now - 60))},
+ {"ID":"fl","last_share":$((now - 120))},
+ {"ID":"worker2","last_share":$((now - 60))},
  {"name":"worker3","last_share":1000}
 ]}
 EOF
 cat > "$tmp/second.json" <<EOF
 {"miners":[
- {"name":"fl","last_share":$((now - 60))},
- {"name":"worker2","last_share":$((now - 60))},
+ {"ID":"fl","last_share":$((now - 60))},
+ {"ID":"worker2","last_share":$((now - 60))},
  {"name":"worker3","last_share":2000},
- {"name":"worker5","last_share":$((now - 30))}
+ {"ID":"worker5","last_share":$((now - 30))}
 ]}
 EOF
 cat > "$tmp/bin/curl" <<'EOF'

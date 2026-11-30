@@ -615,14 +615,14 @@ if [ "$MODE" = verify-bloz ]; then
     failed=0
     for worker in $worker_list; do
         old_present=$(printf '%s\n' "$first" | jq -r --arg w "$worker" \
-            '[.miners[] | select(.name == $w)] | length') ||
+            '[.miners[] | select((.ID // .name) == $w)] | length') ||
             die 'JSON BLOZ tidak valid'
         case $old_present in ''|*[!0-9]*) die "respons BLOZ tidak valid untuk $worker" ;; esac
         old=$(printf '%s\n' "$first" | jq -r --arg w "$worker" \
-            '[.miners[] | select(.name == $w) | (.last_share // 0)] | max // 0') ||
+            '[.miners[] | select((.ID // .name) == $w) | (.last_share // 0)] | max // 0') ||
             die 'JSON BLOZ tidak valid'
         latest=$(printf '%s\n' "$second" | jq -r --arg w "$worker" \
-            '[.miners[] | select(.name == $w) | (.last_share // 0)] | max // 0') ||
+            '[.miners[] | select((.ID // .name) == $w) | (.last_share // 0)] | max // 0') ||
             die 'JSON BLOZ tidak valid'
         if ! valid_epoch "$old" || ! valid_epoch "$latest"; then
             die "last_share tidak valid untuk $worker"
