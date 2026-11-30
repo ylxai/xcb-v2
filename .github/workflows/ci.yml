@@ -24,8 +24,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Install shellcheck
-        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: Install shellcheck + jq
+        run: sudo apt-get update && sudo apt-get install -y shellcheck jq
 
       - name: Lint semua shell script yang dilacak git
         # -S style = severity terendah (menangkap info/style juga).
