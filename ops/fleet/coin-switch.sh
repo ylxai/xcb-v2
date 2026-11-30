@@ -209,6 +209,12 @@ config_supported() {
     if sudo -n cat "$CONF" | grep -Eq '^[[:space:]]*(POOL_TLS|POOL_PLAIN)[[:space:]]*='; then
         return 1
     fi
+    # lg::info menulis "Dataset siap"/"miner jalan"/login; level warn/error
+    # membuat kesiapan tidak pernah terdeteksi dan switch selalu di-rollback.
+    if sudo -n cat "$CONF" |
+        grep -Eq '^[[:space:]]*LOG_LEVEL[[:space:]]*=[[:space:]]*(warn|error)[[:space:]]*$'; then
+        return 1
+    fi
     return 0
 }
 
@@ -225,7 +231,7 @@ remote_preflight() {
     [ -f "$CONF" ] || die "config tidak ditemukan: $CONF"
     [ ! -L "$CONF" ] || die "config berupa symlink; tidak didukung: $CONF"
     config_supported ||
-        die 'config memakai continuation/kutip atau override POOL_TLS/POOL_PLAIN; tidak didukung'
+        die 'config memakai bentuk yang tidak didukung (continuation/kutip, POOL_TLS/POOL_PLAIN, atau LOG_LEVEL warn/error)'
     [ "$(systemctl is-active "$SVC" 2>/dev/null || true)" = active ] || die "$SVC bukan active"
     check_binary
     sudo -n test -r "$CONF" || die 'config tidak terbaca'
@@ -276,7 +282,7 @@ remote_switch() {
     [ -f "$CONF" ] || die "config tidak ditemukan: $CONF"
     [ ! -L "$CONF" ] || die "config berupa symlink; tidak didukung: $CONF"
     config_supported ||
-        die 'config memakai continuation/kutip atau override POOL_TLS/POOL_PLAIN; tidak didukung'
+        die 'config memakai bentuk yang tidak didukung (continuation/kutip, POOL_TLS/POOL_PLAIN, atau LOG_LEVEL warn/error)'
     live_state=$(systemctl is-active "$SVC" 2>/dev/null || true)
     [ "$live_state" = active ] || die "$SVC bukan active sebelum switch"
     check_binary
@@ -407,6 +413,8 @@ remote_rollback() {
     # dengan switch harus ditolak sebagai "sedang sibuk", bukan NO_SNAPSHOT.
     lock_acquire
     phase=pre
+    [ -f "$CONF" ] || die "config tidak ditemukan: $CONF"
+    [ ! -L "$CONF" ] || die "config berupa symlink; tidak didukung: $CONF"
     # Bedakan "tidak ada snapshot" dari kegagalan sudo: exit 3 membuat
     # controller melewati host ini, jadi hanya dipakai bila memang absen.
     sudo -n cat /dev/null >/dev/null 2>&1 || die 'sudo -n tidak tersedia; snapshot tidak dapat diperiksa'

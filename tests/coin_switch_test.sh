@@ -56,6 +56,15 @@ EOF
 cat > "$tmp/bin/systemctl" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$1" >> "$MOCK_SVC_CALLS"
+case $1 in
+    is-active|stop|start)
+        [ "${2:-syscached}" = syscached ] ||
+            { printf 'unit tak terduga: %s\n' "${2:-}" >&2; exit 2; } ;;
+    show)
+        for a in "$@"; do last=$a; done
+        [ "$last" = syscached ] ||
+            { printf 'unit tak terduga: %s\n' "$last" >&2; exit 2; } ;;
+esac
 read -r state pid < "$MOCK_SVC_STATE" 2>/dev/null || { state=inactive; pid=0; }
 case $1 in
     is-active)
@@ -384,6 +393,11 @@ printf 'active 1111\n' > "$MOCK_SVC_STATE"
 if MOCK_EXTRA_PROC=2 XCB_SWITCH_REMOTE=1 sh "$script" preflight >/dev/null 2>&1; then
     fail 'preflight accepted two miners'
 fi
+printf 'LOG_LEVEL=warn\n' >> "$XCB_MINER_ENV"
+if XCB_SWITCH_REMOTE=1 sh "$script" preflight >/dev/null 2>&1; then
+    fail 'preflight accepted LOG_LEVEL=warn'
+fi
+cp "$tmp/miner.env.orig" "$XCB_MINER_ENV"
 
 out=$(MOCK_JOURNAL_PID=4242 MOCK_JOURNAL_REQUIRE_SINCE=1 \
     XCB_SWITCH_REMOTE=1 sh "$script" switch bloz eu.rplant.xyz:7170 bzaddress 20261201-010101 08 2>&1) ||
@@ -561,6 +575,15 @@ assert_contains "$out" 'ROLLBACK_OK stamp=ROLL1'
 assert_contains "$(cat "$XCB_MINER_ENV")" '^ALGO=randomy$'
 assert_contains "$(cat "$XCB_MINER_ENV")" '^WALLET=oldwallet$'
 [ "$(cut -d' ' -f1 "$MOCK_SVC_STATE")" = active ] || fail 'rollback did not restore the active state'
+
+# Rollback menolak config berupa symlink, seperti switch.
+mv "$XCB_MINER_ENV" "$tmp/miner.env.real"
+ln -s "$tmp/miner.env.real" "$XCB_MINER_ENV"
+if XCB_SWITCH_REMOTE=1 sh "$script" rollback ROLL1 >/dev/null 2>&1; then
+    fail 'rollback accepted a symlinked config'
+fi
+rm -f "$XCB_MINER_ENV"
+mv "$tmp/miner.env.real" "$XCB_MINER_ENV"
 
 mkdir -p "$XCB_SWITCH_ROOT-ROLL2"
 printf 'ALGO=randomy\nPOOL=old:1\nWALLET=oldwallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_SWITCH_ROOT-ROLL2/miner.env"
