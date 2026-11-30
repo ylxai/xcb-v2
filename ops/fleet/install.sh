@@ -142,7 +142,18 @@ cleanup() {
         rm -rf "$WORK"
     fi
 }
-trap cleanup EXIT INT TERM
+# Trap bawaan hanya menjalankan cleanup lalu MELANJUTKAN instalasi, sehingga
+# SIGINT/SIGTERM tidak menghentikan langkah yang menulis ke host. Handler ini
+# membersihkan lalu keluar; sinyal berikutnya diabaikan selama cleanup.
+on_signal() {
+    trap '' INT TERM
+    trap - EXIT
+    cleanup
+    exit "$1"
+}
+trap cleanup EXIT
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 
 if [ -n "$TAG" ]; then
     command -v curl >/dev/null 2>&1 || die "curl tidak ditemukan"

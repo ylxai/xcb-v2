@@ -151,8 +151,33 @@ fi
 
 # --- 1. Stage artefak -------------------------------------------------------
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/xcb-setup2.XXXXXX")
+INSTALL_PID=""
+PENDING_SIGNAL=""
 cleanup() { rm -rf "$STAGE"; }
-trap cleanup EXIT INT TERM
+# Handler hanya mencatat sinyal. Penghentian installer dilakukan di alur utama
+# karena antara fork installer dan pencatatan $! ada jendela di mana handler
+# belum punya PID untuk dihentikan.
+on_signal() { PENDING_SIGNAL=$1; }
+
+stop_install() {
+    sig=$1
+    # Abaikan sinyal berikutnya supaya cleanup tidak terpotong di tengah.
+    trap '' INT TERM
+    # Hanya kirim TERM kalau PID itu masih anak skrip ini: setelah wait
+    # me-reap installer, PID bisa dipakai proses lain.
+    if [ -n "$INSTALL_PID" ] &&
+        [ "$(ps -o ppid= -p "$INSTALL_PID" 2>/dev/null | tr -d ' ')" = "$$" ]; then
+        kill -TERM "$INSTALL_PID" 2>/dev/null || true
+        wait "$INSTALL_PID" 2>/dev/null || true
+    fi
+    INSTALL_PID=""
+    trap - EXIT
+    cleanup
+    exit "$sig"
+}
+trap cleanup EXIT
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 
 info "stage artefak: $STAGE"
 install -m 0755 build/xcb "$STAGE/xcb"
@@ -188,7 +213,18 @@ if [ "$DRY" -eq 1 ];     then ARGS+=(--dry-run); fi
 
 START=$(date +%s)
 info "menjalankan install.sh..."
-"$STAGE/install.sh" "${ARGS[@]}"
+# Dijalankan di background lalu di-wait supaya sinyal bisa diteruskan ke
+# installer; sebagai foreground command, bash baru menjalankan trap setelah
+# installer selesai — persis keadaan yang membuat SIGTERM tertelan.
+if [ -n "$PENDING_SIGNAL" ]; then stop_install "$PENDING_SIGNAL"; fi
+"$STAGE/install.sh" "${ARGS[@]}" &
+INSTALL_PID=$!
+if [ -n "$PENDING_SIGNAL" ]; then stop_install "$PENDING_SIGNAL"; fi
+INSTALL_RC=0
+wait "$INSTALL_PID" || INSTALL_RC=$?
+if [ -n "$PENDING_SIGNAL" ]; then stop_install "$PENDING_SIGNAL"; fi
+INSTALL_PID=""
+if [ "$INSTALL_RC" -ne 0 ]; then exit "$INSTALL_RC"; fi
 
 if [ "$DRY" -eq 1 ]; then
     info "dry-run selesai — verifikasi journal dilewati"
