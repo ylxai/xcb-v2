@@ -28,8 +28,28 @@ EOF
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 valid_atom() { case $1 in ''|*[!a-zA-Z0-9_.-]*) return 1 ;; esac; }
-valid_pool() { case $1 in ''|*[!a-zA-Z0-9.:-]*) return 1 ;; esac; }
 valid_wallet() { case $1 in ''|*[!a-zA-Z0-9]*) return 1 ;; esac; }
+
+valid_pool() {
+    case $1 in *:*) ;; *) return 1 ;; esac
+    _vp_host=${1%:*}
+    _vp_port=${1##*:}
+    [ -n "$_vp_host" ] || return 1
+    case $_vp_host in *[!a-zA-Z0-9.-]*) return 1 ;; esac
+    case $_vp_port in ''|*[!0-9]*) return 1 ;; esac
+    _vp_port=$(printf '%s' "$_vp_port" | sed 's/^0*//')
+    [ -n "$_vp_port" ] || return 1
+    if [ "$_vp_port" -lt 1 ] || [ "$_vp_port" -gt 65535 ]; then
+        return 1
+    fi
+    return 0
+}
+
+valid_epoch() {
+    case $1 in ''|*[!0-9]*) return 1 ;; esac
+    [ "${#1}" -le 10 ] || return 1
+    return 0
+}
 
 redact_wallet() {
     if [ "${#1}" -lt 12 ]; then
@@ -54,8 +74,13 @@ miner_count() {
 
 lock_acquire() {
     sudo -n mkdir "$SWITCH_ROOT.lock" 2>/dev/null ||
-        die "operasi lain sedang berjalan di host ini (lock $SWITCH_ROOT.lock)"
-    trap 'sudo -n rmdir "$SWITCH_ROOT.lock" 2>/dev/null || true' EXIT HUP INT TERM
+        die "lock $SWITCH_ROOT.lock masih ada (operasi lain atau sisa crash); periksa, lalu hapus manual bila yakin tidak ada operasi lain"
+    # Lock hanya dilepas lewat EXIT, sekali. Sinyal harus menghentikan proses:
+    # trap tanpa exit akan melepas lock sambil operasi terus berjalan.
+    trap 'sudo -n rmdir "$SWITCH_ROOT.lock" 2>/dev/null || true' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 }
 
 # Kembalikan host ke snapshot: service berhenti, config lama, service menyala
@@ -77,18 +102,55 @@ restore_snapshot() {
         printf 'RECOVERY_GAGAL restore_config stamp=%s\n' "$r_stamp" >&2
         return 1
     fi
-    if [ "$(sudo -n cat "$SWITCH_ROOT-$r_stamp/service.state" 2>/dev/null || true)" = active ]; then
-        if ! sudo -n systemctl start "$SVC"; then
-            printf 'RECOVERY_GAGAL start stamp=%s\n' "$r_stamp" >&2
-            return 1
-        fi
+    if ! r_state=$(sudo -n cat "$SWITCH_ROOT-$r_stamp/service.state" 2>/dev/null); then
+        printf 'RECOVERY_GAGAL read_state stamp=%s\n' "$r_stamp" >&2
+        return 1
     fi
+    case $r_state in
+        active)
+            if ! sudo -n systemctl start "$SVC"; then
+                printf 'RECOVERY_GAGAL start stamp=%s\n' "$r_stamp" >&2
+                return 1
+            fi ;;
+        inactive) ;;
+        *)
+            printf 'RECOVERY_GAGAL state_tidak_valid stamp=%s\n' "$r_stamp" >&2
+            return 1 ;;
+    esac
     printf 'RECOVERY_OK stamp=%s\n' "$r_stamp"
+}
+
+# Kegagalan setelah service berhenti tetapi sebelum config baru terpasang:
+# config lama masih utuh, jadi miner lama harus dijalankan kembali.
+resume_old_config() {
+    if sudo -n systemctl start "$SVC" >/dev/null 2>&1; then
+        printf 'RECOVERY_OK start-config-lama stamp=%s\n' "$stamp" >&2
+    else
+        printf 'RECOVERY_GAGAL start-config-lama stamp=%s\n' "$stamp" >&2
+    fi
+}
+
+abort_switch() {
+    sudo -n rm -f "$tmp" 2>/dev/null || true
+    resume_old_config
+    die "$*"
+}
+
+# Kegagalan setelah config baru terpasang: kembalikan snapshot, dan laporkan
+# hasil pemulihannya apa adanya.
+recover_or_report() {
+    if restore_snapshot "$2"; then
+        die "$1; kondisi awal dipulihkan (stamp $2)"
+    fi
+    die "$1; PEMULIHAN GAGAL (stamp $2) — periksa host"
 }
 
 check_binary() {
     sudo -n test -x "$BIN" || die 'binary sysd tidak ditemukan'
-    version=$(sudo -n "$BIN" --version 2>&1 | head -n 1) || die 'gagal membaca versi binary'
+    if ! bin_out=$(sudo -n "$BIN" --version 2>&1); then
+        die 'gagal membaca versi binary'
+    fi
+    version=$(printf '%s\n' "$bin_out" | head -n 1)
     case $version in *randomy*bloz*) ;; *) die "binary tidak membuktikan dukungan randomy dan bloz: $version" ;; esac
 }
 
@@ -145,12 +207,15 @@ remote_switch() {
         sudo -n rm -f "$tmp"
         die 'stop service gagal; config belum berubah'
     fi
-    pid=$(miner_pid) || { sudo -n rm -f "$tmp"; die 'probe MainPID gagal setelah stop'; }
-    count=$(miner_count) || { sudo -n rm -f "$tmp"; die 'probe proses gagal setelah stop'; }
+    pid=$(miner_pid) || abort_switch 'probe MainPID gagal setelah stop'
+    count=$(miner_count) || abort_switch 'probe proses gagal setelah stop'
     if [ "$pid" != 0 ] || [ "$count" -ne 0 ]; then
         sudo -n rm -f "$tmp"
-        restore_snapshot "$stamp" || true
-        die "miner masih hidup (MainPID=$pid count=$count); kondisi awal dipulihkan"
+        # Jangan start ulang: proses yang masih hidup akan menjadi miner kedua.
+        if restore_snapshot "$stamp"; then
+            die "miner masih hidup (MainPID=$pid count=$count); kondisi awal dipulihkan"
+        fi
+        die "miner masih hidup (MainPID=$pid count=$count); PEMULIHAN GAGAL — periksa host"
     fi
 
     # Ditampung dulu, bukan dialirkan langsung ke tee: tanpa pipefail status
@@ -163,22 +228,17 @@ remote_switch() {
         /^[ \t]*WALLET[ \t]*=/ { print "WALLET=" wallet; w=1; next }
         { print }
         END { if (!a) print "ALGO=" algo; if (!p) print "POOL=" pool; if (!w) print "WALLET=" wallet }
-    ' "$CONF") || {
-        sudo -n rm -f "$tmp"
-        die 'gagal menyusun config; config belum berubah'
-    }
+    ' "$CONF") || abort_switch 'gagal menyusun config; config lama tetap'
     if [ -z "$target" ] || ! printf '%s\n' "$target" | sudo -n tee "$tmp" >/dev/null; then
-        sudo -n rm -f "$tmp"
-        die 'gagal menulis config; config belum berubah'
+        abort_switch 'gagal menulis config; config lama tetap'
     fi
     if ! sudo -n chown root:root "$tmp" || ! sudo -n chmod 0600 "$tmp" || ! sudo -n mv -f "$tmp" "$CONF"; then
-        sudo -n rm -f "$tmp"
-        die 'gagal memasang config; config belum berubah'
+        abort_switch 'gagal memasang config; config lama tetap'
     fi
 
+    switch_start=$(date +%s)
     if ! sudo -n systemctl start "$SVC"; then
-        restore_snapshot "$stamp" || true
-        die "start target gagal; kondisi awal dipulihkan (stamp $stamp)"
+        recover_or_report 'start target gagal' "$stamp"
     fi
 
     # Tunggu MainPID baru muncul, lalu cakup pembacaan journal ke PID itu saja:
@@ -192,29 +252,35 @@ remote_switch() {
         sleep 1
     done
     if [ -z "$pid" ] || [ "$pid" -le 0 ]; then
-        restore_snapshot "$stamp" || true
-        die "proses target tidak muncul; kondisi awal dipulihkan (stamp $stamp)"
+        recover_or_report 'proses target tidak muncul' "$stamp"
     fi
 
     deadline=$(( $(date +%s) + wait_s ))
     ready=0
     while [ "$(date +%s)" -lt "$deadline" ]; do
-        logs=$(sudo -n journalctl -u "$SVC" _PID="$pid" --no-pager -o cat 2>/dev/null || true)
+        logs=$(sudo -n journalctl -u "$SVC" _PID="$pid" --since "@$switch_start" \
+            --no-pager -o cat 2>/dev/null || true)
         if printf '%s\n' "$logs" | grep -Eqi 'login pool OK|Authorized as|Pool login OK' &&
            printf '%s\n' "$logs" | grep -q 'Dataset siap'; then
-            ready=1
-            break
+            # BLOZ menulis "Dataset siap" sebelum VM dibuat; "miner jalan"
+            # baru muncul setelah worker dan ioThread berhasil start.
+            if [ "$algo" != bloz ] || printf '%s\n' "$logs" | grep -q 'miner jalan'; then
+                ready=1
+                break
+            fi
         fi
         sleep 2
     done
     if [ "$ready" -ne 1 ]; then
-        restore_snapshot "$stamp" || true
-        die "target belum siap; kondisi awal dipulihkan (stamp $stamp)"
+        recover_or_report 'target belum siap' "$stamp"
     fi
     final_pid=$(miner_pid || echo 0)
     if [ "$final_pid" != "$pid" ]; then
-        restore_snapshot "$stamp" || true
-        die "proses target berganti ($pid -> $final_pid); kondisi awal dipulihkan"
+        recover_or_report "proses target berganti ($pid -> $final_pid)" "$stamp"
+    fi
+    final_count=$(miner_count || echo -1)
+    if [ "$final_count" -ne 1 ]; then
+        recover_or_report "jumlah proses miner tidak tunggal (count=$final_count)" "$stamp"
     fi
     printf 'SWITCH_OK stamp=%s algo=%s version=%s pid=%s\n' "$stamp" "$algo" "$version" "$pid"
 }
@@ -222,25 +288,60 @@ remote_switch() {
 remote_rollback() {
     stamp=$1
     bd=$SWITCH_ROOT-$stamp
+    # Lock diambil sebelum cek snapshot: rollback yang berjalan bersamaan
+    # dengan switch harus ditolak sebagai "sedang sibuk", bukan NO_SNAPSHOT.
+    lock_acquire
     if ! sudo -n test -f "$bd/miner.env"; then
         # Host yang belum pernah di-switch dengan stamp ini: bukan kegagalan.
         printf 'NO_SNAPSHOT stamp=%s\n' "$stamp"
         exit 3
     fi
-    lock_acquire
     state=$(sudo -n cat "$bd/service.state" 2>/dev/null) || die 'state service tidak terbaca'
+    case $state in active|inactive) ;; *) die "state service tidak valid: $state" ;; esac
+
+    # Simpan config yang sekarang supaya host tidak ditinggal mati bila config
+    # historis gagal start.
+    pre=$(sudo -n mktemp "${CONF}.XXXXXX") || die 'gagal membuat file sementara rollback'
+    if ! sudo -n cp -a "$CONF" "$pre"; then
+        sudo -n rm -f "$pre"
+        die 'gagal menyimpan config sebelum rollback'
+    fi
     if ! sudo -n systemctl stop "$SVC" >/dev/null 2>&1; then
+        sudo -n rm -f "$pre"
         die 'stop service gagal; rollback dibatalkan'
     fi
-    pid=$(miner_pid) || die 'probe MainPID gagal; rollback dibatalkan'
-    count=$(miner_count) || die 'probe proses gagal; rollback dibatalkan'
+    if ! pid=$(miner_pid); then
+        sudo -n rm -f "$pre"
+        resume_old_config
+        die 'probe MainPID gagal; rollback dibatalkan'
+    fi
+    if ! count=$(miner_count); then
+        sudo -n rm -f "$pre"
+        resume_old_config
+        die 'probe proses gagal; rollback dibatalkan'
+    fi
     if [ "$pid" != 0 ] || [ "$count" -ne 0 ]; then
+        sudo -n rm -f "$pre"
         die "miner masih hidup (MainPID=$pid count=$count); rollback dibatalkan"
     fi
-    sudo -n install -m 0600 "$bd/miner.env" "$CONF" || die 'restore config gagal'
-    if [ "$state" = active ]; then
-        sudo -n systemctl start "$SVC" || die 'restore service gagal'
+    if ! sudo -n install -m 0600 "$bd/miner.env" "$CONF"; then
+        sudo -n rm -f "$pre"
+        resume_old_config
+        die 'restore config gagal; config lama tetap'
     fi
+    if [ "$state" = active ]; then
+        if ! sudo -n systemctl start "$SVC"; then
+            # Config historis gagal hidup: pasang kembali config pra-rollback
+            # supaya host tetap mining, lalu laporkan dengan jujur.
+            if sudo -n install -m 0600 "$pre" "$CONF" && sudo -n systemctl start "$SVC"; then
+                sudo -n rm -f "$pre"
+                die 'start config historis gagal; config pra-rollback dipulihkan dan miner dijalankan'
+            fi
+            sudo -n rm -f "$pre"
+            die 'start config historis gagal; config pra-rollback juga gagal dijalankan'
+        fi
+    fi
+    sudo -n rm -f "$pre"
     printf 'ROLLBACK_OK stamp=%s state=%s\n' "$stamp" "$state"
 }
 
@@ -271,6 +372,11 @@ max_age=1800
 sample_interval=60
 while [ $# -gt 0 ]; do
     case $1 in
+        --algo|--pool|--wallet|--hosts|--canary|--stamp|--only|--workers|--max-age|--sample-interval)
+            [ $# -ge 2 ] || die "opsi $1 butuh nilai"
+            ;;
+    esac
+    case $1 in
         --algo) algo=${2:-}; shift 2 ;;
         --pool) pool=${2:-}; shift 2 ;;
         --wallet) wallet=${2:-}; shift 2 ;;
@@ -288,12 +394,17 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$MODE" = verify-bloz ]; then
+    [ "$dry" -eq 0 ] || die '--dry-run tidak berlaku untuk verify-bloz'
     valid_wallet "$wallet" || die 'wallet wajib dan hanya boleh alfanumerik'
     if [ -z "$workers" ] || [ ! -r "$workers" ]; then die '--workers FILE wajib'; fi
     command -v curl >/dev/null 2>&1 || die 'curl tidak ditemukan'
     command -v jq >/dev/null 2>&1 || die 'jq tidak ditemukan'
-    case $max_age in ''|*[!0-9]*|0) die '--max-age harus integer positif' ;; esac
-    case $sample_interval in ''|*[!0-9]*|0) die '--sample-interval harus integer positif' ;; esac
+    case $max_age in ''|*[!0-9]*) die '--max-age harus integer positif' ;; esac
+    max_age=$(printf '%s' "$max_age" | sed 's/^0*//')
+    [ -n "$max_age" ] || die '--max-age harus lebih dari nol'
+    case $sample_interval in ''|*[!0-9]*) die '--sample-interval harus integer positif' ;; esac
+    sample_interval=$(printf '%s' "$sample_interval" | sed 's/^0*//')
+    [ -n "$sample_interval" ] || die '--sample-interval harus lebih dari nol'
 
     worker_list=
     worker_n=0
@@ -322,7 +433,9 @@ if [ "$MODE" = verify-bloz ]; then
         latest=$(printf '%s\n' "$second" | jq -r --arg w "$worker" \
             '[.miners[] | select(.name == $w) | (.last_share // 0)] | max // 0') ||
             die 'JSON BLOZ tidak valid'
-        case $old:$latest in *[!0-9:]*) die "last_share tidak valid untuk $worker" ;; esac
+        if ! valid_epoch "$old" || ! valid_epoch "$latest"; then
+            die "last_share tidak valid untuk $worker"
+        fi
         if [ "$latest" -eq 0 ]; then
             printf '%s MISSING_OR_NO_SHARE\n' "$worker"
             failed=1
@@ -348,6 +461,13 @@ fi
 [ "$MODE" = switch ] || [ "$MODE" = rollback ] || { usage; exit 2; }
 [ -r "$HOSTS_FILE" ] || die "inventory tidak dapat dibaca: $HOSTS_FILE"
 command -v ssh >/dev/null 2>&1 || die 'ssh tidak ditemukan'
+
+# ConnectTimeout hanya berlaku saat handshake; keepalive menghentikan ssh yang
+# menggantung setelah autentikasi (host mati atau tunnel putus).
+ssh_run() {
+    ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 \
+        -o ServerAliveCountMax=4 -i "$SSH_KEY" "$@"
+}
 if [ "$MODE" = switch ] && [ -n "$only" ]; then
     die '--only hanya berlaku untuk rollback'
 fi
@@ -395,7 +515,7 @@ if [ "$MODE" = switch ]; then
 
     while IFS='|' read -r name dest; do
         printf 'Preflight %s ... ' "$name"
-        output=$(ssh -o BatchMode=yes -o ConnectTimeout=8 -i "$SSH_KEY" "$SSH_USER@$dest" \
+        output=$(ssh_run "$SSH_USER@$dest" \
             "sudo -n env XCB_SWITCH_REMOTE=1 sh -s -- preflight" < "$0" 2>&1) ||
             { printf '%s\n' "$output"; die "preflight gagal pada $name; tidak ada host diubah"; }
         printf '%s\n' "$output"
@@ -405,7 +525,7 @@ if [ "$MODE" = switch ]; then
         host_name=$1
         host_dest=$2
         printf 'Switch %s ...\n' "$host_name"
-        ssh -o BatchMode=yes -o ConnectTimeout=8 -i "$SSH_KEY" "$SSH_USER@$host_dest" \
+        ssh_run "$SSH_USER@$host_dest" \
             "sudo -n env XCB_SWITCH_REMOTE=1 sh -s -- switch '$algo' '$pool' '$wallet' '$stamp' '$WAIT_S'" \
             < "$0" || die "switch gagal pada $host_name; rollout dihentikan"
     }
@@ -436,7 +556,7 @@ else
     while IFS='|' read -r name dest; do
         [ -z "$only" ] || [ "$name" = "$only" ] || continue
         printf 'Rollback %s ...\n' "$name"
-        output=$(ssh -o BatchMode=yes -o ConnectTimeout=8 -i "$SSH_KEY" "$SSH_USER@$dest" \
+        output=$(ssh_run "$SSH_USER@$dest" \
             "sudo -n env XCB_SWITCH_REMOTE=1 sh -s -- rollback '$stamp'" < "$0" 2>&1)
         status=$?
         if [ "$status" -eq 3 ]; then

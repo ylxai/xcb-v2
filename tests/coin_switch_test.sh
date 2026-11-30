@@ -56,12 +56,20 @@ cat > "$tmp/bin/systemctl" <<'EOF'
 #!/bin/sh
 read -r state pid < "$MOCK_SVC_STATE" 2>/dev/null || { state=inactive; pid=0; }
 case $1 in
-    is-active) printf '%s\n' "$state" ;;
+    is-active)
+        printf '%s\n' "$state"
+        [ "$state" = active ] || exit 3 ;;
     show) printf '%s\n' "$pid" ;;
     stop)
         [ "${MOCK_STOP_FAIL:-0}" = 0 ] || exit 1
         printf 'inactive 0\n' > "$MOCK_SVC_STATE" ;;
-    start) printf 'active %s\n' "${MOCK_NEW_PID:-4242}" > "$MOCK_SVC_STATE" ;;
+    start)
+        [ "${MOCK_START_FAIL:-0}" = 0 ] || exit 1
+        if [ "${MOCK_START_FAIL_ONCE:-0}" = 1 ] && [ ! -e "$MOCK_SVC_STATE.once" ]; then
+            : > "$MOCK_SVC_STATE.once"
+            exit 1
+        fi
+        printf 'active %s\n' "${MOCK_NEW_PID:-4242}" > "$MOCK_SVC_STATE" ;;
     *) exit 2 ;;
 esac
 EOF
@@ -70,14 +78,31 @@ cat > "$tmp/bin/ps" <<'EOF'
 #!/bin/sh
 [ "${MOCK_PS_FAIL:-0}" = 0 ] || exit 1
 read -r state pid < "$MOCK_SVC_STATE" 2>/dev/null || exit 0
-[ "$state" = active ] && printf 'sysd\n'
+[ "${MOCK_PS_FAIL_STOPPED:-0}" = 0 ] || [ "$state" = active ] || exit 1
+if [ "$state" = active ] || [ "${MOCK_EXTRA_PROC:-0}" = 1 ]; then
+    printf 'sysd\n'
+fi
 exit 0
 EOF
 
 cat > "$tmp/bin/journalctl" <<'EOF'
 #!/bin/sh
 [ "${MOCK_JOURNAL_READY:-1}" = 1 ] || exit 0
+pid_arg=
+since_arg=
+for a in "$@"; do
+    case $a in
+        _PID=*) pid_arg=${a#_PID=} ;;
+        --since=*) since_arg=${a#--since=} ;;
+        @*) since_arg=$a ;;
+    esac
+done
+[ -z "${MOCK_JOURNAL_PID:-}" ] || [ "$pid_arg" = "$MOCK_JOURNAL_PID" ] || exit 0
+[ -z "${MOCK_JOURNAL_REQUIRE_SINCE:-}" ] || [ -n "$since_arg" ] || exit 0
 printf '%s\n' 'login pool OK (pool, plain) worker bz.fl' 'Dataset siap (FAST, hugepages)'
+if [ "${MOCK_JOURNAL_BLOZ_READY:-1}" = 1 ]; then
+    printf '%s\n' 'miner jalan: 4 thread, tinggi 1, diff 100'
+fi
 EOF
 
 cat > "$tmp/bin/ssh" <<'EOF'
@@ -87,12 +112,16 @@ case " $* " in
     *" rollback "*)
         case "$*" in *"@${MOCK_NO_SNAPSHOT_DEST:-none} "*)
             printf 'NO_SNAPSHOT stamp=x\n'; exit 3 ;; esac
+        case "$*" in *"@${MOCK_ROLLBACK_FAIL_DEST:-none} "*)
+            printf 'rollback gagal\n'; exit 1 ;; esac
         printf 'ROLLBACK_OK stamp=x state=active\n'; exit 0 ;;
     *" preflight "*)
         case "$*" in *"@${MOCK_SSH_FAIL_DEST:-none} "*)
             printf 'preflight gagal\n'; exit 1 ;; esac
         printf 'PREFLIGHT_OK version=v pid=1\n'; exit 0 ;;
     *" switch "*)
+        case "$*" in *"@${MOCK_SWITCH_FAIL_DEST:-none} "*)
+            printf 'switch gagal\n'; exit 1 ;; esac
         printf 'SWITCH_OK stamp=x algo=bloz version=v pid=4242\n'; exit 0 ;;
 esac
 exit 99
@@ -156,9 +185,16 @@ if sh "$script" switch --algo unknown --pool p:1 --wallet w --hosts "$tmp/hosts"
     --canary fl --dry-run >/dev/null 2>&1; then
     fail 'accepted unsupported algorithm'
 fi
-if sh "$script" switch --algo bloz --pool 'bad pool' --wallet w --hosts "$tmp/hosts" \
-    --canary fl --dry-run >/dev/null 2>&1; then
-    fail 'accepted invalid pool'
+for badpool in 'bad pool' ':' 'pool.example' 'pool.example:abc' 'pool.example:0' \
+               'pool.example:99999'; do
+    if sh "$script" switch --algo bloz --pool "$badpool" --wallet w --hosts "$tmp/hosts" \
+        --canary fl --dry-run >/dev/null 2>&1; then
+        fail "accepted invalid pool: $badpool"
+    fi
+done
+if sh "$script" switch --algo bloz --pool eu.rplant.xyz:7170 --hosts "$tmp/hosts" \
+    --wallet >/dev/null 2>&1; then
+    fail 'accepted option without value'
 fi
 if sh "$script" switch --algo bloz --pool p:1 --wallet w --hosts "$tmp/hosts" \
     --canary nothere --dry-run >/dev/null 2>&1; then
@@ -192,6 +228,14 @@ cat > "$tmp/second.json" <<EOF
 EOF
 cat > "$tmp/bin/curl" <<'EOF'
 #!/bin/sh
+url=
+for a in "$@"; do url=$a; done
+if [ -n "${MOCK_EXPECT_WALLET:-}" ]; then
+    case $url in *"/blockzero/$MOCK_EXPECT_WALLET") ;; *)
+        printf 'curl mock: URL tak terduga: %s\n' "$url" >&2
+        exit 22 ;;
+    esac
+fi
 n=0
 [ ! -f "$MOCK_CURL_COUNT" ] || read -r n < "$MOCK_CURL_COUNT"
 n=$((n + 1))
@@ -200,7 +244,7 @@ if [ "$n" -eq 1 ]; then cat "$MOCK_CURL_FIRST"; else cat "$MOCK_CURL_SECOND"; fi
 EOF
 chmod +x "$tmp/bin/curl"
 export MOCK_CURL_COUNT="$tmp/curl.count" MOCK_CURL_FIRST="$tmp/first.json" \
-    MOCK_CURL_SECOND="$tmp/second.json"
+    MOCK_CURL_SECOND="$tmp/second.json" MOCK_EXPECT_WALLET=bzaddress
 
 printf 'fl\nworker2\nworker3\nworker4\n' > "$tmp/workers"
 set +e
@@ -213,6 +257,22 @@ assert_contains "$out" 'fl SHARE_ADVANCED'
 assert_contains "$out" 'worker2 NO_NEW_SHARE'
 assert_contains "$out" 'worker3 STALE'
 assert_contains "$out" 'worker4 MISSING_OR_NO_SHARE'
+
+# Semua worker sehat: verifier harus bisa menyatakan sukses.
+printf 'fl\n' > "$tmp/workers-ok"
+: > "$tmp/curl.count"
+out=$(sh "$script" verify-bloz --wallet bzaddress --workers "$tmp/workers-ok" \
+    --max-age 1800 --sample-interval 1) || fail 'healthy workers were not accepted'
+assert_contains "$out" 'fl SHARE_ADVANCED'
+
+if sh "$script" verify-bloz --wallet bzaddress --workers "$tmp/workers" \
+    --sample-interval 00 >/dev/null 2>&1; then
+    fail 'accepted --sample-interval 00'
+fi
+if sh "$script" verify-bloz --wallet bzaddress --workers "$tmp/workers" \
+    --dry-run >/dev/null 2>&1; then
+    fail 'verify-bloz accepted --dry-run'
+fi
 
 printf '# hanya komentar\n' > "$tmp/empty-workers"
 if sh "$script" verify-bloz --wallet bzaddress --workers "$tmp/empty-workers" \
@@ -252,6 +312,25 @@ printf 'CONTINUE\n' | sh "$script" switch --algo bloz --pool eu.rplant.xyz:7170 
     --hosts "$tmp/hosts" --canary fl >/dev/null 2>&1 || fail 'full rollout failed'
 [ "$(grep -c ' switch ' "$MOCK_SSH_LOG")" -eq 11 ] || fail 'CONTINUE did not switch every host once'
 
+# Canary boleh bukan baris pertama: micro harus tetap di-switch lebih dulu.
+: > "$MOCK_SSH_LOG"
+printf 'CONTINUE\n' | sh "$script" switch --algo bloz --pool eu.rplant.xyz:7170 --wallet bzaddress \
+    --hosts "$tmp/hosts" --canary micro >/dev/null 2>&1 || fail 'rollout with micro canary failed'
+[ "$(grep -c ' switch ' "$MOCK_SSH_LOG")" -eq 11 ] || fail 'micro canary rollout did not switch every host'
+first_switch=$(grep ' switch ' "$MOCK_SSH_LOG" | head -n 1)
+case $first_switch in *'@micro '*) ;; *) fail 'micro canary was not switched first' ;; esac
+
+# Kegagalan canary harus menghentikan rollout walau CONTINUE sudah diantre.
+: > "$MOCK_SSH_LOG"
+set +e
+printf 'CONTINUE\n' | MOCK_SWITCH_FAIL_DEST=micro sh "$script" switch --algo bloz \
+    --pool eu.rplant.xyz:7170 --wallet bzaddress --hosts "$tmp/hosts" --canary micro \
+    >/dev/null 2>&1
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'failed canary returned success'
+[ "$(grep -c ' switch ' "$MOCK_SSH_LOG")" -eq 1 ] || fail 'rollout continued after a failed canary'
+
 # Inventory whose last row has no trailing newline must not be skipped.
 write_inventory "$tmp/nonl" 0
 : > "$MOCK_SSH_LOG"
@@ -273,7 +352,7 @@ set -e
 
 # --- remote switch -------------------------------------------------------
 
-printf 'active 4242\n' > "$MOCK_SVC_STATE"
+printf 'active 1111\n' > "$MOCK_SVC_STATE"
 cat > "$XCB_MINER_ENV" <<'EOF'
 ALGO=randomy
 POOL=sg.catchthatrabbit.com:8008
@@ -284,7 +363,8 @@ EOF
 chmod 600 "$XCB_MINER_ENV"
 cp "$XCB_MINER_ENV" "$tmp/miner.env.orig"
 
-out=$(XCB_SWITCH_REMOTE=1 sh "$script" switch bloz eu.rplant.xyz:7170 bzaddress 20261201-010101 08 2>&1) ||
+out=$(MOCK_JOURNAL_PID=4242 MOCK_JOURNAL_REQUIRE_SINCE=1 \
+    XCB_SWITCH_REMOTE=1 sh "$script" switch bloz eu.rplant.xyz:7170 bzaddress 20261201-010101 08 2>&1) ||
     fail 'remote switch failed'
 assert_contains "$out" 'SWITCH_OK stamp=20261201-010101'
 assert_contains "$(cat "$XCB_MINER_ENV")" '^ALGO=bloz$'
@@ -295,6 +375,93 @@ assert_contains "$(cat "$XCB_MINER_ENV")" '^THREADS=4$'
 [ "$(stat -c %a "$XCB_MINER_ENV")" = 600 ] || fail 'config mode was not 0600'
 cmp -s "$XCB_SWITCH_ROOT-20261201-010101/miner.env" "$tmp/miner.env.orig" ||
     fail 'snapshot did not keep the pre-switch config'
+
+# Stamp yang sama tidak boleh menimpa snapshot atau config yang sudah ada.
+cp "$XCB_MINER_ENV" "$tmp/after-first"
+set +e
+out=$(XCB_SWITCH_REMOTE=1 sh "$script" switch bloz eu.rplant.xyz:7170 bzaddress \
+    20261201-010101 5 2>&1)
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'reused stamp was accepted'
+assert_contains "$out" 'snapshot sudah ada'
+cmp -s "$XCB_MINER_ENV" "$tmp/after-first" || fail 'reused stamp changed the live config'
+
+# Probe yang gagal setelah service berhenti harus menghidupkan miner lama.
+cp "$tmp/miner.env.orig" "$XCB_MINER_ENV"
+printf 'active 1111\n' > "$MOCK_SVC_STATE"
+set +e
+out=$(MOCK_PS_FAIL_STOPPED=1 XCB_SWITCH_REMOTE=1 sh "$script" switch bloz eu.rplant.xyz:7170 \
+    bzaddress 20261201-050505 2 2>&1)
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'post-stop ps failure was ignored'
+assert_contains "$out" 'RECOVERY_OK start-config-lama'
+cmp -s "$XCB_MINER_ENV" "$tmp/miner.env.orig" || fail 'post-stop ps failure changed the config'
+[ "$(cut -d' ' -f1 "$MOCK_SVC_STATE")" = active ] || fail 'post-stop ps failure left the miner stopped'
+
+# Proses miner kedua saat service sudah berhenti: batalkan tanpa start.
+cp "$tmp/miner.env.orig" "$XCB_MINER_ENV"
+printf 'active 1111\n' > "$MOCK_SVC_STATE"
+set +e
+out=$(MOCK_EXTRA_PROC=1 XCB_SWITCH_REMOTE=1 sh "$script" switch bloz eu.rplant.xyz:7170 \
+    bzaddress 20261201-060606 2 2>&1)
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'extra miner process was ignored'
+assert_contains "$out" 'RECOVERY_GAGAL miner_masih_hidup'
+cmp -s "$XCB_MINER_ENV" "$tmp/miner.env.orig" || fail 'extra process case changed the config'
+
+# Start target gagal sekali: snapshot dipulihkan dan miner lama hidup lagi.
+cp "$tmp/miner.env.orig" "$XCB_MINER_ENV"
+printf 'active 1111\n' > "$MOCK_SVC_STATE"
+rm -f "$MOCK_SVC_STATE.once"
+set +e
+out=$(MOCK_START_FAIL_ONCE=1 XCB_SWITCH_REMOTE=1 sh "$script" switch bloz eu.rplant.xyz:7170 \
+    bzaddress 20261201-070707 2 2>&1)
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'failed start reported success'
+assert_contains "$out" 'start target gagal; kondisi awal dipulihkan'
+assert_contains "$out" 'RECOVERY_OK'
+cmp -s "$XCB_MINER_ENV" "$tmp/miner.env.orig" || fail 'failed start did not restore the old config'
+[ "$(cut -d' ' -f1 "$MOCK_SVC_STATE")" = active ] || fail 'failed start left the miner stopped'
+
+# Start selalu gagal: pemulihan harus dilaporkan gagal, bukan diklaim sukses.
+cp "$tmp/miner.env.orig" "$XCB_MINER_ENV"
+printf 'active 1111\n' > "$MOCK_SVC_STATE"
+set +e
+out=$(MOCK_START_FAIL=1 XCB_SWITCH_REMOTE=1 sh "$script" switch bloz eu.rplant.xyz:7170 \
+    bzaddress 20261201-080808 2 2>&1)
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'unrecoverable start failure returned success'
+assert_contains "$out" 'RECOVERY_GAGAL start'
+assert_contains "$out" 'PEMULIHAN GAGAL'
+cmp -s "$XCB_MINER_ENV" "$tmp/miner.env.orig" || fail 'unrecoverable start did not restore the old config'
+
+# Journal hanya milik PID lama tidak boleh dianggap siap.
+cp "$tmp/miner.env.orig" "$XCB_MINER_ENV"
+printf 'active 1111\n' > "$MOCK_SVC_STATE"
+set +e
+out=$(MOCK_JOURNAL_PID=1111 XCB_SWITCH_REMOTE=1 sh "$script" switch bloz eu.rplant.xyz:7170 \
+    bzaddress 20261201-090909 1 2>&1)
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'readiness accepted logs from the old PID'
+assert_contains "$out" 'target belum siap; kondisi awal dipulihkan'
+cmp -s "$XCB_MINER_ENV" "$tmp/miner.env.orig" || fail 'old-PID readiness case did not restore the config'
+
+# BLOZ belum siap sebelum "miner jalan" muncul.
+cp "$tmp/miner.env.orig" "$XCB_MINER_ENV"
+printf 'active 1111\n' > "$MOCK_SVC_STATE"
+set +e
+out=$(MOCK_JOURNAL_BLOZ_READY=0 XCB_SWITCH_REMOTE=1 sh "$script" switch bloz eu.rplant.xyz:7170 \
+    bzaddress 20261201-101010 1 2>&1)
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'BLOZ readiness ignored the missing miner jalan marker'
+assert_contains "$out" 'target belum siap'
 
 # Indented duplicate keys must all be rewritten, otherwise the old value wins.
 cat > "$XCB_MINER_ENV" <<'EOF'
@@ -355,12 +522,16 @@ printf 'active 4242\n' > "$MOCK_SVC_STATE"
 XCB_SWITCH_REMOTE=1 sh "$script" rollback ROLL2 >/dev/null 2>&1 || fail 'inactive rollback failed'
 [ "$(cut -d' ' -f1 "$MOCK_SVC_STATE")" = inactive ] || fail 'rollback started a service that was inactive'
 
+printf 'ALGO=bloz\nPOOL=live:9\nWALLET=livewallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_MINER_ENV"
+cp "$XCB_MINER_ENV" "$tmp/live-before-stopfail"
 printf 'active 4242\n' > "$MOCK_SVC_STATE"
 set +e
 MOCK_STOP_FAIL=1 XCB_SWITCH_REMOTE=1 sh "$script" rollback ROLL1 >/dev/null 2>&1
 status=$?
 set -e
 [ "$status" -ne 0 ] || fail 'rollback ignored a failed stop'
+cmp -s "$XCB_MINER_ENV" "$tmp/live-before-stopfail" ||
+    fail 'failed stop changed the live config'
 
 # --- controller rollback: missing snapshot is skipped, not fatal ----------
 
@@ -368,6 +539,17 @@ set -e
 out=$(MOCK_NO_SNAPSHOT_DEST=ai-workers-2 sh "$script" rollback --hosts "$tmp/hosts" --stamp S1 2>&1) ||
     fail 'rollback aborted on a host without snapshot'
 assert_contains "$out" 'rollback: 10 dipulihkan, 1 tanpa snapshot, 0 gagal'
+
+# Kegagalan satu host tidak boleh menghentikan host berikutnya.
+: > "$MOCK_SSH_LOG"
+set +e
+out=$(MOCK_ROLLBACK_FAIL_DEST=agents-2 sh "$script" rollback --hosts "$tmp/hosts" --stamp S1 2>&1)
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'rollback failure returned success'
+assert_contains "$out" 'rollback: 10 dipulihkan, 0 tanpa snapshot, 1 gagal'
+[ "$(grep -c ' rollback ' "$MOCK_SSH_LOG")" -eq 11 ] ||
+    fail 'rollback did not continue after a failure'
 
 if sh "$script" rollback --hosts "$tmp/hosts" --stamp S1 --only nothere >/dev/null 2>&1; then
     fail 'unknown --only worker returned success'

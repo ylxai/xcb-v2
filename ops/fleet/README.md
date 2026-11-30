@@ -62,6 +62,8 @@ sh ops/fleet/coin-switch.sh rollback --hosts ~/.config/xcb/switch.hosts --stamp 
 
 Ganti semua parameter wallet/pool dengan nilai yang telah dikonfirmasi; skrip tidak memakai nilai historis otomatis. Untuk RandomY, berikan pool XCB yang dipilih secara eksplisit. Switch melakukan preflight ke seluruh inventory sebelum perubahan, menguji canary dulu, meminta `CONTINUE`, lalu melanjutkan secara serial dan berhenti pada kegagalan pertama. Rollback memakai snapshot konfigurasi sendiri, bukan `deploy.sh --rollback`. Verifikator BLOZ mengambil dua sampel `walletEx` dan mensyaratkan `last_share` naik; counter `accepted`/`rejected` API bukan syarat tunggal kredit pool. Jalankan sebagai user SSH biasa, bukan `sudo sh`. Wallet di output selalu diringkas dan tidak pernah dicetak lengkap. Setiap host mengunci operasinya sendiri (`/root/xcb-switch.lock`), jadi dua switch tidak dapat berjalan bersamaan pada host yang sama.
 
+Batasan: jalankan satu rollout pada satu waktu dari satu mesin operator; rollback memulihkan snapshot yang diminta, jadi pakai stamp dari switch terakhir; setiap destination di inventory harus menunjuk mesin yang berbeda (dua alias ke mesin yang sama tidak terdeteksi); alamat wallet tetap terlihat di argumen proses `ssh`/`awk` di host meskipun output skrip diringkas — alamat mining memang publik, tetapi jangan pakai skrip ini untuk secret.
+
 ## Rollback manual:
 
 ```bash
