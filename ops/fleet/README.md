@@ -47,7 +47,7 @@ Host pertama adalah canary. Setelah canary OK, sisanya jalan berurutan.
 
 `coin-switch.sh` mengubah konfigurasi `/etc/sysd/miner.env` pada binary yang sudah mendukung kedua backend; ini terpisah dari `deploy.sh`, yang mengubah binary/library. Switcher menghentikan `syscached` hanya pada host yang sedang dipindah, menyimpan snapshot config + state service di `/root/xcb-switch-<stamp>`, mengganti config secara atomik, lalu start dan menunggu login pool serta `Dataset siap`. Host lain tetap mining selama canary diuji—tidak perlu menghentikan seluruh fleet sekaligus.
 
-Siapkan inventory privat, satu worker per baris dalam format `worker|ssh-destination`, berisi tepat 11 host yang dimaksud (10 fleet + `micro`). Nilai destination harus dapat dicapai dari mesin operator via SSH; konfigurasi `ProxyJump` dapat dipakai untuk jaringan gateway yang terpisah. Jangan memasukkan `replicas` atau `blx2`.
+Siapkan inventory privat, satu worker per baris dalam format `worker|ssh-destination[|via]`, berisi tepat 11 host yang dimaksud (10 fleet + `micro`). `via` diisi alias gateway untuk worker yang hanya bisa dijangkau dari gateway; skrip lalu memakai ssh bersarang (`ssh gateway "ssh worker ..."`) sehingga kunci gateway yang dipakai, bukan kunci mesin operator. Destination pada baris ber-`via` di-resolve **di gateway**, jadi isi alamat/IP worker, bukan alias lokal. Kosongkan `via` untuk host yang dapat dihubungi langsung. Jangan memasukkan `replicas` atau `blx2`.
 
 ```sh
 sh ops/fleet/coin-switch.sh switch --algo bloz --pool eu.rplant.xyz:7170 \

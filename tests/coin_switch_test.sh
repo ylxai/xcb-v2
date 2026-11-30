@@ -128,7 +128,7 @@ case " $* " in
         case "$*" in *"@${MOCK_ROLLBACK_FAIL_DEST:-none} "*)
             printf 'rollback gagal\n'; exit 1 ;; esac
         printf 'ROLLBACK_OK stamp=x state=active\n'; exit 0 ;;
-    *" preflight "*)
+    *" preflight"*)
         case "$*" in *"@${MOCK_SSH_FAIL_DEST:-none} "*)
             printf 'preflight gagal\n'; exit 1 ;; esac
         printf 'PREFLIGHT_OK version=v pid=1\n'; exit 0 ;;
@@ -185,6 +185,13 @@ sed -i 's/^micro|micro$/micro|fl/' "$tmp/dupd"
 if sh "$script" switch --algo bloz --pool p:1 --wallet w --hosts "$tmp/dupd" \
     --canary fl --dry-run >/dev/null 2>&1; then
     fail 'accepted duplicate destination'
+fi
+
+write_inventory "$tmp/badvia"
+sed -i 's/^ai-workers-1|ai-workers-1$/ai-workers-1|ai-workers-1|-bad/' "$tmp/badvia"
+if sh "$script" switch --algo bloz --pool p:1 --wallet w --hosts "$tmp/badvia" \
+    --canary fl --dry-run >/dev/null 2>&1; then
+    fail 'accepted invalid gateway field'
 fi
 
 write_inventory "$tmp/nomicro"
@@ -330,6 +337,20 @@ set -e
 printf 'CONTINUE\n' | sh "$script" switch --algo bloz --pool eu.rplant.xyz:7170 --wallet bzaddress \
     --hosts "$tmp/hosts" --canary fl >/dev/null 2>&1 || fail 'full rollout failed'
 [ "$(grep -c ' switch ' "$MOCK_SSH_LOG")" -eq 11 ] || fail 'CONTINUE did not switch every host once'
+
+# Worker di belakang gateway: skrip harus ssh bersarang lewat gateway, bukan
+# menghubungi worker dengan kunci mesin operator.
+write_inventory "$tmp/viahosts"
+sed -i 's/^ai-workers-1|ai-workers-1$/ai-workers-1|ai-workers-1|fl/' "$tmp/viahosts"
+: > "$MOCK_SSH_LOG"
+printf 'CONTINUE\n' | sh "$script" switch --algo bloz --pool eu.rplant.xyz:7170 \
+    --wallet bzaddress --hosts "$tmp/viahosts" --canary micro >/dev/null 2>&1 ||
+    fail 'rollout with via inventory failed'
+[ "$(grep -c ' switch ' "$MOCK_SSH_LOG")" -eq 11 ] || fail 'via rollout did not switch every host'
+grep -Fq "ubuntu@fl ssh -o BatchMode=yes -o ConnectTimeout=8 ubuntu@ai-workers-1 'sudo -n env XCB_SWITCH_REMOTE=1 sh -s -- switch" \
+    "$MOCK_SSH_LOG" || fail 'via host was not reached through its gateway'
+grep -q '@micro sudo -n env XCB_SWITCH_REMOTE=1' "$MOCK_SSH_LOG" ||
+    fail 'direct host was sent through a gateway'
 
 # Canary boleh bukan baris pertama: micro harus tetap di-switch lebih dulu.
 : > "$MOCK_SSH_LOG"

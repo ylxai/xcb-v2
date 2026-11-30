@@ -21,8 +21,10 @@ Pakai:
   sh coin-switch.sh verify-bloz --wallet ADDRESS --workers FILE \
       [--max-age SECONDS] [--sample-interval SECONDS]
 
-Inventory satu baris per host: WORKER|SSH_DESTINATION. Atur ~/.ssh/config untuk
-ProxyJump ke dua gateway dan akses micro. Jangan jalankan dengan sudo lokal.
+Inventory satu baris per host: WORKER|SSH_DESTINATION[|VIA]. VIA diisi alias
+gateway untuk worker yang hanya bisa dijangkau dari gateway (ssh bersarang,
+kunci gateway yang dipakai); kosongkan untuk host yang bisa dihubungi langsung.
+Jangan jalankan dengan sudo lokal.
 EOF
 }
 
@@ -661,6 +663,22 @@ ssh_run() {
     ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 \
         -o ServerAliveCountMax=4 -i "$SSH_KEY" "$@"
 }
+
+# Kirim skrip ini ke host tujuan. VIA kosong = ssh langsung; VIA terisi =
+# ssh bersarang lewat gateway, supaya kunci gateway yang dipakai — worker tidak
+# mengotorisasi kunci mesin operator. Argumen sudah divalidasi ke charset aman
+# tanpa kutip, jadi aman disisipkan ke perintah gateway.
+remote_run() {
+    _rr_dest=$1
+    _rr_via=$2
+    _rr_cmd=$3
+    if [ -n "$_rr_via" ]; then
+        ssh_run "$SSH_USER@$_rr_via" \
+            "ssh -o BatchMode=yes -o ConnectTimeout=8 $SSH_USER@$_rr_dest '$_rr_cmd'" < "$0"
+    else
+        ssh_run "$SSH_USER@$_rr_dest" "$_rr_cmd" < "$0"
+    fi
+}
 if [ "$MODE" = switch ] && [ -n "$only" ]; then
     die '--only hanya berlaku untuk rollback'
 fi
@@ -673,16 +691,19 @@ trap 'rm -f "$inv"' EXIT
 count=0
 names=
 dests=
-while IFS='|' read -r name dest extra || [ -n "$name$dest$extra" ]; do
+while IFS='|' read -r name dest via extra || [ -n "$name$dest$via$extra" ]; do
     case $name in ''|\#*) continue ;; esac
     valid_atom "$name" || die "nama worker inventory invalid: $name"
     case $dest in ''|-*|*[!a-zA-Z0-9_.:@-]*) die "destination SSH invalid: $dest" ;; esac
+    if [ -n "$via" ]; then
+        case $via in -*|*[!a-zA-Z0-9_.:@-]*) die "gateway inventory invalid: $via" ;; esac
+    fi
     [ -z "$extra" ] || die "field inventory berlebih: $name"
     case " $names " in *" $name "*) die "worker duplikat: $name" ;; esac
     case " $dests " in *" $dest "*) die "destination duplikat: $dest" ;; esac
     names="$names $name"
     dests="$dests $dest"
-    printf '%s|%s\n' "$name" "$dest" >> "$inv"
+    printf '%s|%s|%s\n' "$name" "$dest" "$via" >> "$inv"
     count=$((count + 1))
 done < "$HOSTS_FILE"
 [ "$count" -eq 11 ] || die "inventory harus berisi tepat 11 host (ditemukan $count)"
@@ -712,10 +733,10 @@ if [ "$MODE" = switch ]; then
         "$algo" "$pool" "$(redact_wallet "$wallet")" "$canary" "$stamp" "$count"
     [ "$dry" -eq 0 ] || { printf 'DRY-RUN: tidak ada koneksi atau perubahan host.\n'; exit 0; }
 
-    while IFS='|' read -r name dest; do
+    while IFS='|' read -r name dest via; do
         printf 'Preflight %s ... ' "$name"
-        output=$(ssh_run "$SSH_USER@$dest" \
-            "sudo -n env XCB_SWITCH_REMOTE=1 sh -s -- preflight" < "$0" 2>&1) ||
+        _cmd='sudo -n env XCB_SWITCH_REMOTE=1 sh -s -- preflight'
+        output=$(remote_run "$dest" "$via" "$_cmd" 2>&1) ||
             { printf '%s\n' "$output"; die "preflight gagal pada $name; tidak ada host diubah"; }
         printf '%s\n' "$output"
     done < "$inv"
@@ -723,22 +744,24 @@ if [ "$MODE" = switch ]; then
     switch_host() {
         host_name=$1
         host_dest=$2
+        host_via=$3
         printf 'Switch %s ...\n' "$host_name"
-        ssh_run "$SSH_USER@$host_dest" \
-            "sudo -n env XCB_SWITCH_REMOTE=1 sh -s -- switch '$algo' '$pool' '$wallet' '$stamp' '$WAIT_S'" \
-            < "$0" || die "switch gagal pada $host_name; rollout dihentikan"
+        _cmd="sudo -n env XCB_SWITCH_REMOTE=1 sh -s -- switch \"$algo\" \"$pool\" \"$wallet\" \"$stamp\" \"$WAIT_S\""
+        remote_run "$host_dest" "$host_via" "$_cmd" ||
+            die "switch gagal pada $host_name; rollout dihentikan"
     }
     canary_dest=
-    while IFS='|' read -r name dest; do
-        [ "$name" = "$canary" ] && canary_dest=$dest
+    canary_via=
+    while IFS='|' read -r name dest via; do
+        [ "$name" = "$canary" ] && { canary_dest=$dest; canary_via=$via; }
     done < "$inv"
-    switch_host "$canary" "$canary_dest"
+    switch_host "$canary" "$canary_dest" "$canary_via"
     printf 'Verifikasi pool-side canary %s sebelum lanjut. Ketik CONTINUE: ' "$canary"
     IFS= read -r answer || exit 1
     [ "$answer" = CONTINUE ] || die 'rollout dihentikan setelah canary'
-    while IFS='|' read -r name dest; do
+    while IFS='|' read -r name dest via; do
         [ "$name" = "$canary" ] && continue
-        switch_host "$name" "$dest"
+        switch_host "$name" "$dest" "$via"
     done < "$inv"
 else
     valid_atom "$stamp" || die '--stamp wajib'
@@ -752,11 +775,11 @@ else
     ok=0
     skipped=0
     failed=0
-    while IFS='|' read -r name dest; do
+    while IFS='|' read -r name dest via; do
         [ -z "$only" ] || [ "$name" = "$only" ] || continue
         printf 'Rollback %s ...\n' "$name"
-        output=$(ssh_run "$SSH_USER@$dest" \
-            "sudo -n env XCB_SWITCH_REMOTE=1 sh -s -- rollback '$stamp'" < "$0" 2>&1)
+        _cmd="sudo -n env XCB_SWITCH_REMOTE=1 sh -s -- rollback \"$stamp\""
+        output=$(remote_run "$dest" "$via" "$_cmd" 2>&1)
         status=$?
         if [ "$status" -eq 3 ]; then
             printf '%s\n' "$output"
