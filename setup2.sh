@@ -151,8 +151,23 @@ fi
 
 # --- 1. Stage artefak -------------------------------------------------------
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/xcb-setup2.XXXXXX")
+INSTALL_PID=""
 cleanup() { rm -rf "$STAGE"; }
-trap cleanup EXIT INT TERM
+# Trap bawaan hanya menjalankan handler lalu MELANJUTKAN skrip, sehingga
+# SIGINT/SIGTERM bisa tertelan dan install.sh tetap menulis ke host. Handler
+# ini meneruskan sinyal ke installer, menunggunya berhenti, lalu keluar.
+on_signal() {
+    trap - EXIT INT TERM
+    if [ -n "$INSTALL_PID" ] && kill -0 "$INSTALL_PID" 2>/dev/null; then
+        kill -TERM "$INSTALL_PID" 2>/dev/null || true
+        wait "$INSTALL_PID" 2>/dev/null || true
+    fi
+    cleanup
+    exit "$1"
+}
+trap cleanup EXIT
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 
 info "stage artefak: $STAGE"
 install -m 0755 build/xcb "$STAGE/xcb"
@@ -188,7 +203,13 @@ if [ "$DRY" -eq 1 ];     then ARGS+=(--dry-run); fi
 
 START=$(date +%s)
 info "menjalankan install.sh..."
-"$STAGE/install.sh" "${ARGS[@]}"
+# Dijalankan di background lalu di-wait supaya trap bisa meneruskan sinyal ke
+# installer; sebagai foreground command, bash baru menjalankan trap setelah
+# installer selesai — persis keadaan yang membuat SIGTERM tertelan.
+"$STAGE/install.sh" "${ARGS[@]}" &
+INSTALL_PID=$!
+wait "$INSTALL_PID"
+INSTALL_PID=""
 
 if [ "$DRY" -eq 1 ]; then
     info "dry-run selesai — verifikasi journal dilewati"
