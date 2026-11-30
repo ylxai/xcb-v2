@@ -79,7 +79,10 @@ remote() {
                 sudo -n systemctl start "$SVC" >/dev/null 2>&1 || true
                 die "miner masih hidup (MainPID=$pid count=$count), config lama dipulihkan"
             fi
-            tmp=$(sudo -n mktemp "${CONF}.XXXXXX") || die 'gagal membuat file sementara; service tetap berhenti, gunakan rollback'
+            if ! tmp=$(sudo -n mktemp "${CONF}.XXXXXX"); then
+                sudo -n systemctl start "$SVC" >/dev/null 2>&1 || true
+                die 'gagal membuat file sementara; config belum berubah, service dinyalakan lagi'
+            fi
             # Ditampung dulu, bukan dialirkan langsung ke tee: tanpa pipefail
             # status pipeline adalah status tee, sehingga awk yang gagal akan
             # tetap menghasilkan config kosong yang lolos.
@@ -90,14 +93,22 @@ remote() {
                 /^WALLET=/ { if (!w++) print "WALLET=" wallet; next }
                 { print }
                 END { if (!a) print "ALGO=" algo; if (!p) print "POOL=" pool; if (!w) print "WALLET=" wallet }
-            ' "$CONF") || { sudo -n rm -f "$tmp"; die "gagal menyusun config; service tetap berhenti, gunakan rollback $stamp"; }
+            ' "$CONF") || {
+                sudo -n rm -f "$tmp"
+                sudo -n systemctl start "$SVC" >/dev/null 2>&1 || true
+                die 'gagal menyusun config; config belum berubah, service dinyalakan lagi'
+            }
             if [ -z "$target" ] || ! printf '%s\n' "$target" | sudo -n tee "$tmp" >/dev/null; then
                 sudo -n rm -f "$tmp"
-                die "gagal menulis config; service tetap berhenti, gunakan rollback $stamp"
+                sudo -n systemctl start "$SVC" >/dev/null 2>&1 || true
+                die 'gagal menulis config; config belum berubah, service dinyalakan lagi'
             fi
+            # Sebelum mv, config lama masih utuh; kalau pemasangan gagal,
+            # hidupkan lagi miner dengan config lama daripada membiarkannya mati.
             if ! sudo -n chown root:root "$tmp" || ! sudo -n chmod 0600 "$tmp" || ! sudo -n mv -f "$tmp" "$CONF"; then
                 sudo -n rm -f "$tmp"
-                die "gagal memasang config; service tetap berhenti, gunakan rollback $stamp"
+                sudo -n systemctl start "$SVC" >/dev/null 2>&1 || true
+                die 'gagal memasang config; config belum berubah, service dinyalakan lagi'
             fi
             if ! sudo -n systemctl start "$SVC"; then
                 sudo -n install -m 0600 "$SWITCH_ROOT-$stamp/miner.env" "$CONF"
