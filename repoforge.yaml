@@ -1,0 +1,21 @@
+# Konfigurasi repoforge untuk xcb-v2.
+# Output bersifat referensi dan ditulis ke docs/generated/ (gitignored).
+# Sumber kebenaran tetap docs/kb/.
+project_name: "xcb-v2"
+project_type: cli_tool
+language: English
+
+# Biarkan kosong agar memakai default environment/model yang tersedia.
+model: auto
+complexity: auto
+
+# Hasilkan skill/agent untuk dua tool yang paling relevan.
+targets:
+  - claude
+  - codex
+
+generate_hooks: false
+generate_plugin: false
+
+# Jangan pakai graph extractor untuk C++: blast radius hanya mendukung
+# Python/TypeScript/JavaScript/Go/Java/Rust. Lihat docs/kb/tools/repoforge.md.

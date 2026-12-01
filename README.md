@@ -346,6 +346,14 @@ cron, threshold, dan alert dijelaskan di [`ops/fleet/README.md`](ops/fleet/READM
 
 ---
 
+## Knowledge Base
+
+Arsitektur, operasi fleet, runbook, keputusan desain, dan istilah ada di
+[`docs/kb/`](docs/kb/README.md). Mulai dari indeksnya; README ini tetap
+dokumentasi pengguna.
+
+---
+
 ## Benchmark
 
 | Thread | Mode | Hashrate | RAM |
@@ -428,6 +436,7 @@ xcb/
 │   └── systemd/             # unit systemd + contoh environment
 ├── labs/                    # Lab studi keamanan (rootkit, hook, packer)
 ├── docs/
+│   ├── kb/                  # Knowledge base: arsitektur, operasi, runbook, ADR
 │   ├── HANDOFF.md           # Status repo & pekerjaan terbuka untuk agent berikutnya
 │   └── screenshots/         # Screenshot dashboard (README)
 ├── external/
