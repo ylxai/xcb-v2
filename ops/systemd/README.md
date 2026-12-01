@@ -200,10 +200,6 @@ adalah balasan pool yang sebenarnya.
 - `ops/fleet` mengganti binary + library + unit + config + hidepid sebagai
   satu paket; environment file tetap hidup di tiap host agar wallet tidak
   ikut tersebar di repo.
-- `ops/instabox` memakai unit dasar yang sama, ditambah drop-in
-  `syscached.service.d/10-instabox.conf` untuk `LD_PRELOAD` dan hugepages.
-  Jangan menjalankan kedua deploy di host yang sama; hapus drop-in instabox
-  sebelum memakai `ops/fleet`.
 
 ## Catatan ZCD
 
