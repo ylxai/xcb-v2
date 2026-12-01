@@ -262,24 +262,17 @@ Library-nya sama dengan CONN/ZCD — hanya flag v2 yang dimatikan.
 Transport default plain (rplant 7170); `--tls` untuk pool yang memakai TLS.
 Environment: `ALGO=bloz`, `POOL`, `WALLET`, `WORKER`, `THREADS`.
 
-**Aturan share `rx/2` (berbeda dari CONN).** Nilai share bukan digest RandomX
-mentah, melainkan `blake2b-256(blob ‖ digest)`; yang dibandingkan dengan target
-adalah byte 24..31 dari commitment itu dibaca little-endian, dan
-perbandingannya ketat (`<`) — sama persis dengan `core/pow/pow.go` dan
-`node/stratum/seam.go` di zycord-node. Filter pada digest mentah membuat semua
-share ditolak tanpa error, jadi aturan ini dikunci oleh `tests/zcd_commitment_test.cpp`.
+**Aturan share `rx/blockzero` (berbeda dari ZCD).** Nilai share adalah digest
+RandomX mentah; byte 24..31 dibaca little-endian dan dibandingkan ketat (`<`)
+dengan target. Tidak ada commitment. Aturan ini dikunci selftest backend
+(`BlozRun`); parser job diuji `tests/bloz_job_test.cpp`.
 
-Blob job 43 byte: seed 32 byte, 7 byte reserved nol, nonce `uint32`
-little-endian di offset 39.
-
-Baseline terukur (4 core, hugepages FAST): **~1370 H/s**, dan pada diff
-200.000 di `randomx.rplant.xyz` sekitar 19 share per 1,4 juta hash — 18
-diterima pool.
+Blob job 80 byte: header dengan nonce `uint32` little-endian di offset 76.
 
 Test:
 
 ```bash
-cd build && ctest -R zcd --output-on-failure
+cd build && ctest -R bloz --output-on-failure
 ```
 
 (`--test-dir` baru ada di CMake 3.20; proyek ini masih mendukung 3.12.)

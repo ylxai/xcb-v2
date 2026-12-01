@@ -10,10 +10,15 @@ Pembacaan file:
 
 1. Kalau `WALLET` **dan** `POOL` sudah di-set di environment, `pool.cfg`
    dilewati.
-2. Kalau tidak, `Config::loadChain()` membaca berurutan:
-   `./pool.cfg`, `/etc/syscache/pool.cfg`, `~/xcb/pool.cfg`. File berikutnya
-   menimpa hanya key yang benar-benar di-set (overlay parsial).
-3. Env menimpa nilai file; CLI menimpa keduanya.
+2. Kalau tidak, `Config::loadChain()` mencoba berurutan: `./pool.cfg`
+   (prioritas tertinggi), `/etc/syscache/pool.cfg`, `~/xcb/pool.cfg`
+   (terendah).
+3. File pertama yang berisi key backend (`algo`, `server[N]`, `conn_rpc`,
+   `conn_address`) menjadi basis. File sebelumnya yang hanya berisi partial
+   menimpa key yang benar-benar mereka set; **file setelah basis tidak
+   dibaca**. Kalau tidak ada file berbackend, semua file yang terbuka
+   digabung dengan file terakhir sebagai basis dan file lokal menang.
+4. Env menimpa nilai file; CLI menimpa keduanya.
 
 Di host fleet, config tidak memakai `pool.cfg`: systemd membaca
 `/etc/sysd/miner.env` lewat `EnvironmentFile`.
@@ -27,14 +32,14 @@ Di host fleet, config tidak memakai `pool.cfg`: systemd membaca
 | `ALGO` | `randomy` | `randomy` / `conn` / `bloz` / `zcd` (alias diterima) |
 | `WALLET` | — | alamat reward; wajib untuk pool |
 | `POOL` | — (port 8008) | `host:port` pool; host wajib untuk mode pool |
-| `WORKER` | `pool` | nama worker; `auto` = hostname yang dibersihkan |
+| `WORKER` | `worker` | nama worker; `auto` = hostname yang dibersihkan |
 | `THREADS` | kosong | jumlah thread; kosong = jumlah core |
 | `FULL_MEM` | auto | `1` full dataset, `0` light |
 | `LARGE_PAGES` | auto | `1` hugepages, `0` memori biasa |
 | `LOG_SHARES` | false | `1` cetak setiap share |
 | `LOG_FORMAT` | text | `json` = satu objek JSON per baris |
 | `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
-| `REPORT_HASHRATE` | on | `0` mematikan laporan periodik |
+| `REPORT_HASHRATE` | — | tidak dipakai; `eth_submitHashrate` tetap dikirim tiap 60 s saat pool terhubung |
 | `POLL_MS` | 1000 | interval poll job (200–600000) |
 | `BENCHMARK` | 0 | jumlah nonce benchmark tanpa pool |
 

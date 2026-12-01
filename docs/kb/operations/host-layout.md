@@ -8,7 +8,7 @@
 |---|---|---|
 | `/usr/local/sbin/sysd` | 0750 root | binary miner (nama proses = nama file) |
 | `/usr/local/sbin/libsyscache.so` | 0640 root | library RandomX V2, RPATH `$ORIGIN` |
-| `/usr/local/sbin/VERSION` | 0600 root | commit yang dilaporkan `--version` |
+| `/usr/local/sbin/VERSION` | 0600 root | commit artefak saat `install.sh`; `deploy.sh` tidak memperbaruinya |
 | `/etc/sysd/miner.env` | 0600 root | `ALGO`, `POOL`, `CONN_POOL`, `WALLET`, `WORKER`, `THREADS` |
 | `/etc/systemd/system/syscached.service` | 0644 | unit legacy (satu profil) |
 | `/etc/systemd/system/syscached.service.d/10-hidepid.conf` | 0644 | `Wants`/`After` hidepid |
@@ -49,6 +49,8 @@ Desain yang sudah ada di `main` tetapi belum dipasang di fleet:
 - `sysd-profile.sh show|switch a|b|xcb|bloz` menghentikan unit aktif,
   memindahkan enablement, menyalakan target, dan memulihkan profil lama kalau
   target gagal atau skrip menerima INT/TERM/HUP.
+- Helper ini tidak punya lock. Dua switch bersamaan di host yang sama bisa
+  mendesinkronkan enablement; jalankan satu per satu.
 - Jangan `systemctl start` instance target secara langsung untuk pindah
   profil: enablement tidak ikut pindah, dan reboot akan menyalakan profil
   lama.

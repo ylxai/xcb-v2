@@ -29,7 +29,8 @@
       ".kb/**",
       ".ua/**",
       ".serena/**",
-      "repomix-output.*"
+      "repomix-output.*",
+      "pool.cfg"
     ]
   },
   "security": {

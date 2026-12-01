@@ -12,8 +12,10 @@
 4. Backend membuat engine/dataset, lalu login ke pool.
 5. Loop job berjalan sampai SIGINT/SIGTERM.
 
-`--selftest` dan `--benchmark` tidak membuka koneksi pool, jadi keduanya bisa
-dijalankan dari direktori tanpa `pool.cfg`.
+`--selftest` berjalan tanpa pool. `--benchmark` hanya berlaku untuk
+`randomy`; `-a bloz`/`-a zcd` menolaknya, dan `-a conn` mengabaikannya lalu
+tetap memulai backend (RPC/pool). Jangan memakai `-a conn --benchmark`
+sebagai tes offline.
 
 ## Model thread per backend
 
@@ -58,7 +60,8 @@ langsung disubmit; share dari generasi job lama dibuang.
 
 ## Statistik dan log
 
-- Baris periodik tiap 5 detik; tabel detail tiap 60 detik.
+- `randomy`: baris periodik tiap 5 detik; `conn`/`bloz`/`zcd`: tiap 10 detik.
+- Tabel detail `randomy` tiap 60 detik.
 - `LOG_FORMAT=json` menghasilkan satu objek JSON per baris untuk monitoring.
 - `LOG_LEVEL=debug|info|warn|error` (default `info`).
 - `LOG_SHARES=1` mencetak setiap share; default quiet karena pool difficulty

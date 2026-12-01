@@ -28,6 +28,7 @@ Dokumen lengkap: [`docs/review/`](../../review/README.md).
 | 2026-12-01 | Tool switch coin (stop-signal, snapshot, verifier) | `0b2001f` PR #39, `043c1bd` PR #40 |
 | 2026-12-01 | Unit profil `syscached@a/b` + `sysd-profile` | `11c3ef9`, PR #41 |
 | 2026-12-01 | Hapus `ops/instabox` yang basi | `00ae3f0`, PR #42 |
+| 2026-12-01 | KB kanonik + koreksi aturan share BLOZ di README | PR #43 |
 
 ## Terbuka
 
@@ -39,9 +40,7 @@ Dokumen lengkap: [`docs/review/`](../../review/README.md).
 - **Investigasi job-race `agents-2`** (2026-11-22): HR stabil, job masuk,
   `found 0` selama 11 menit; restart memulihkan. Diparkir sebagai pekerjaan
   terpisah; lihat [runbook](../runbooks/incident-found-zero.md).
-- **Dokumen yang masih perlu dikoreksi** (belum diubah di PR KB ini):
-  - `README.md` bagian BLOZ menyebut aturan share `blake2b`; yang benar
-    digest mentah (`src/bloz/BlozJob.cpp:60`).
+- **Dokumen yang masih perlu dikoreksi** (belum diubah):
   - `docs/HANDOFF.md` masih status 2026-11-06, 6 host, `main` `870433f`.
   - `docs/FLEET-TOPOLOGY.md` masih 6 worker dan menyebut `ai-workers` tidak
     ada.

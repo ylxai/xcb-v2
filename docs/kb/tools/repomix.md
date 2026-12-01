@@ -23,6 +23,9 @@ npm install -g repomix      # atau global
 - output `repomix-output.xml`, style XML, tanpa kompres default;
 - `useGitignore: true` + `useDefaultPatterns: true`;
 - ignore tambahan: `external/`, `labs/`, `docs/screenshots/`, artefak KB;
+- `pool.cfg` di-ignore eksplisit: file itu di-track dengan wallet kosong,
+  tetapi salinan lokal bisa berisi wallet asli dan `.gitignore` tidak
+  menutupnya;
 - `security.enableSecurityCheck: true`;
 - `tokenCount.encoding: o200k_base`.
 

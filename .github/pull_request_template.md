@@ -10,6 +10,12 @@
 - [ ] Dokumentasi
 - [ ] Refactor / housekeeping
 
+## Dokumentasi
+
+- [ ] Perubahan perilaku sudah memperbarui `docs/kb/` (arsitektur, operasi,
+      runbook, atau ADR terkait).
+- [ ] Tidak ada wallet, alamat host, atau isi `~/.config/xcb/` di diff.
+
 ## Verifikasi
 
 <!-- Tempel perintah dan hasil singkat, bukan sekadar "sudah dites". -->

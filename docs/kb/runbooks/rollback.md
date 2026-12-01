@@ -18,6 +18,11 @@ cd ops/fleet
 ./deploy.sh --rollback 20261105-112843 # stamp tertentu
 ```
 
+Tanpa stamp, `deploy.sh --rollback` memilih backup **terbaru di tiap host**
+secara independen. Setelah rollout parsial, host yang tidak disentuh bisa
+dipulihkan ke backup yang lebih lama/berbeda. Untuk rollback parsial, selalu
+sebutkan stamp.
+
 Per host: stop → restore binary/library/unit/config/hidepid dari backup →
 `daemon-reload` → start → tunggu `Dataset siap`. Verifikasi satu proses,
 login pool, dan share.
@@ -41,20 +46,28 @@ sudo install -m 0750 /root/sysd-rollback-<stamp>/sysd /usr/local/sbin/sysd
 sudo install -m 0640 /root/sysd-rollback-<stamp>/libsyscache.so /usr/local/sbin/libsyscache.so
 sudo install -m 0644 /root/sysd-rollback-<stamp>/syscached.service /etc/systemd/system/syscached.service
 sudo install -m 0600 /root/sysd-rollback-<stamp>/miner.env /etc/sysd/miner.env
+# Kalau backup memuat hidepid unit/drop-in, pulihkan juga:
+sudo install -m 0644 /root/sysd-rollback-<stamp>/sysd-proc-hidepid.service /etc/systemd/system/
+sudo install -m 0644 /root/sysd-rollback-<stamp>/10-hidepid.conf /etc/systemd/system/syscached.service.d/
 sudo systemctl daemon-reload
 sudo systemctl start syscached
 ```
 
-Kalau backup berisi `miner.env.old` (layout `/etc/xcb`), periksa dulu isinya;
-jangan menaruh file lama ke path baru tanpa memastikan `ALGO`/`POOL`/`WALLET`
-sesuai target.
+`apply.sh` membackup `/etc/sysd/miner.env` dan `/etc/xcb/miner.env` dengan
+basename yang sama (`miner.env`), jadi salah satu bisa menimpa yang lain.
+Baca `files.list` di direktori backup untuk melihat target aslinya; jangan
+menebak dari nama file. `deploy.sh --rollback` memakai manifest ini.
+
+`deploy.sh` tidak memasang trap sinyal; kalau deploy terhenti di tengah,
+rollback manual mungkin perlu dijalankan.
 
 ## Verifikasi setelah rollback
 
 - [ ] `systemctl is-active syscached` = `active`
 - [ ] satu proses `sysd`, PPID 1, `MainPID` cocok
 - [ ] `--version` melaporkan commit yang diharapkan
-- [ ] journal: login pool + `Dataset siap (FAST, hugepages)`
+- [ ] journal: login pool + `Dataset siap` (randomy: `Dataset siap dalam Xs`;
+      conn/bloz/zcd: `Dataset siap (FAST|LIGHT)`)
 - [ ] share diterima pool dalam jendela yang wajar
 - [ ] `NRestarts` tidak naik
 

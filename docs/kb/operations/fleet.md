@@ -79,9 +79,11 @@ serial, berhenti di kegagalan pertama. Snapshot per host di
 
 ## Monitoring
 
-`watch.sh` membaca journal host, mengecek service aktif, jumlah proses,
-hashrate minimum (`MIN_HR`, default 400), persentase reject, reconnect, dan
-mendeteksi unit `syscached@a/b`. Alert lewat webhook dan/atau Telegram.
+`watch.sh` membaca journal host, mengecek service aktif, hashrate minimum
+(`MIN_HR`, default 400), persentase reject, reconnect, dan mendeteksi unit
+`syscached@a/b`. Skrip ini **tidak** menghitung proses: miner kedua yang
+membuat HR tetap di atas ambang tidak terdeteksi, jadi cek `ps` dan socket
+pool secara manual. Alert lewat webhook dan/atau Telegram.
 Konfigurasi di `~/.config/xcb/watch.env`; state cooldown di
 `~/.local/state/xcb-watch`.
 

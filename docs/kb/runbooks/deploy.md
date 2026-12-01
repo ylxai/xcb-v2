@@ -26,19 +26,25 @@ coin, pakai [coin-switch.md](coin-switch.md).
    ./deploy.sh --from <artefak> --only fl --dry-run --expect <commit>
    ```
 
-2. **Deploy canary** (`fl` atau host pertama). `deploy.sh` melakukan stop →
-   backup → install → cek `ldd`/`--version` → start → tunggu `Dataset siap`.
+2. **Deploy canary saja** dengan `--only <canary>`. `deploy.sh` melakukan
+   stop → backup → install → cek `ldd`/`--version` → start → tunggu
+   `Dataset siap`.
+
+   `deploy.sh` **tidak berhenti** untuk verifikasi pool-side: setelah canary
+   siap, ia langsung lanjut ke host berikutnya. Karena itu batasi run pertama
+   dengan `--only`; jangan mengandalkan canary gate-nya untuk menahan rilis.
 
 3. **Verifikasi canary** sebelum rollout:
    - `systemctl is-active syscached` = `active`
    - satu proses `sysd`, PPID 1, `MainPID` cocok
-   - journal: login pool + `Dataset siap (FAST, hugepages)`
+   - journal: login pool + `Dataset siap` (randomy: `Dataset siap dalam Xs`;
+     conn/bloz/zcd: `Dataset siap (FAST|LIGHT)`)
    - share pertama diterima pool (bisa beberapa menit pada target awal yang
      keras)
    - tidak ada `submit pool gagal` berulang
 
-4. **Rollout** host sisanya (serial, canary-first). Berhenti pada kegagalan
-   pertama.
+4. **Rollout sisanya** dengan `--only host2,host3,...`, atau deploy penuh
+   (canary akan di-deploy ulang). Berhenti pada kegagalan pertama.
 
 5. **Verifikasi pool-side** setelah ~15–30 menit: worker muncul dan
    `last_share` maju. Untuk XCB gunakan `pool-workers.sh`; untuk BLOZ gunakan
@@ -51,6 +57,12 @@ coin, pakai [coin-switch.md](coin-switch.md).
 `deploy.sh` otomatis rollback host yang gagal dan berhenti; host lain tidak
 disentuh. Kalau rollback otomatis juga gagal, ikuti
 [rollback.md](rollback.md) dan jangan lanjutkan rollout.
+
+Skrip ini tidak memasang trap untuk SIGKILL atau kehilangan daya. Kalau proses
+mati setelah `systemctl stop` dan sebelum install selesai, host bisa
+tertinggal tanpa miner; rollback otomatis hanya berjalan saat skrip mendeteksi
+kegagalan. Jalankan deploy dari sesi yang stabil dan siapkan `--rollback`
+manual.
 
 ## Jangan
 

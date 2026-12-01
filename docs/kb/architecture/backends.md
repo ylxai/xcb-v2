@@ -68,9 +68,8 @@ share backend lain: share akan ditolak tanpa error yang jelas.
   pasti menjawab `stale share`.
 - Transport default plain di rplant port 7170; `--tls` untuk pool TLS.
 
-> Koreksi: `README.md` bagian BLOZ menyebut aturan `blake2b(blob‖digest)`.
-> Itu aturan ZCD, bukan BLOZ. Yang benar adalah digest mentah di atas; kode
-> `src/bloz/BlozJob.cpp:60` adalah acuannya.
+Aturan share dikunci selftest backend (`BlozRun`); parser job diuji
+`tests/bloz_job_test.cpp`.
 
 ## zcd — Zycord
 
@@ -88,11 +87,11 @@ share backend lain: share akan ditolak tanpa error yang jelas.
 
 ## Ringkasan counter di log
 
-| Backend | Baris 10 detik | Arti |
+| Backend | Baris periodik | Arti |
 |---|---|---|
-| randomy | `HR … | A n R n W n | diff …` | `A` accepted, `R` rejected, `W` wasted |
-| conn | `A n R n S n` | `S` = drop lokal karena job stale |
-| bloz/zcd | `hash n | found n` | tidak ada segmen A/R di baris periodik |
+| randomy | 5 detik, `HR … | A n R n W n | diff …` | `A` accepted, `R` rejected, `W` wasted |
+| conn | 10 detik, `A n R n S n` | `S` = drop lokal karena job stale |
+| bloz/zcd | 10 detik, `hash n | found n` | tidak ada segmen A/R di baris periodik |
 
 Detail dan cara membaca angka ada di
 [reference/log-counters.md](../reference/log-counters.md).

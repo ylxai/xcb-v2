@@ -30,18 +30,26 @@ kedua backend (`--version` mencantumkan `randomy` dan `bloz`).
    host, stop canary, snapshot, tulis config atomik 0600, start, lalu tunggu
    login pool + `Dataset siap` (BLOZ juga menunggu `miner jalan`).
 
-3. **Verifikasi canary di pool**, bukan dari counter lokal. Untuk BLOZ:
+3. **Verifikasi canary di pool**, bukan dari counter lokal. `verify-bloz`
+   memeriksa **semua** worker di file; sebelum rollout host lain masih di coin
+   lama, jadi batasi file ke canary:
 
    ```sh
+   printf '%s\n' fl > /tmp/bloz-canary-workers
    sh ops/fleet/coin-switch.sh verify-bloz --wallet <WALLET_BLOZ> \
-     --workers ~/.config/xcb/bloz-workers --max-age 1800 --sample-interval 60
+     --workers /tmp/bloz-canary-workers --max-age 1800 --sample-interval 60
    ```
 
    `SHARE_ADVANCED` = lulus. `NO_NEW_SHARE`, `STALE`, atau
-   `MISSING_OR_NO_SHARE` = jangan lanjut.
+   `MISSING_OR_NO_SHARE` = jangan lanjut. Setelah rollout selesai, ulangi
+   dengan `--workers ~/.config/xcb/bloz-workers` untuk semua host.
 
 4. **Ketik `CONTINUE`** di prompt skrip untuk rollout serial. Berhenti pada
    kegagalan pertama.
+
+   Kalau verifikasi gagal dan Anda tidak mengetik `CONTINUE`, canary tetap
+   mining coin target. Pulihkan dengan
+   `coin-switch.sh rollback --hosts ... --stamp <STAMP> --only <canary>`.
 
 5. **Verifikasi akhir** semua worker di pool dan catat stamp.
 
@@ -54,6 +62,17 @@ sh ops/fleet/coin-switch.sh rollback \
 
 Rollback memulihkan snapshot config + state service, bukan biner. Kalau yang
 rusak adalah biner, itu urusan [deploy.md](deploy.md).
+
+## Batasan
+
+- Tidak ada lock fleet-wide; lock hanya per host (`/root/xcb-switch.lock`).
+  Dua operator bisa memulai rollout bersamaan, dan rollout yang menunggu
+  `CONTINUE` tidak menahan rollout kedua. Jalankan satu rollout pada satu
+  waktu.
+- SIGKILL atau host crash setelah `systemctl stop` tidak bisa ditangani trap;
+  host bisa tertinggal tanpa miner. Periksa host dan rollback manual.
+- Retry setelah respons SSH hilang memakai stamp baru; stamp baru memotret
+  config yang sudah berpindah sebagai pre-state. Periksa stamp sebelum retry.
 
 ## Catatan khusus
 
