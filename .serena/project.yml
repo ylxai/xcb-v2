@@ -1,0 +1,28 @@
+project_name: "xcb-v2"
+
+# C++ memakai clangd. Butuh compile_commands.json di root repo; lihat
+# docs/kb/tools/serena.md untuk cara menghasilkan di fl.
+language_servers:
+  - cpp
+
+encoding: "utf-8"
+
+# Hormati .gitignore repo (build/, compile_commands.json, data privat).
+ignore_all_files_in_gitignore: true
+
+ls_specific_settings:
+  cpp:
+    # Serena menyalin database dengan path absolut ke sini.
+    compile_commands_dir: .serena
+
+ignored_paths:
+  - "external/**"
+  - "labs/**"
+  - "build/**"
+  - "build-*/**"
+  - ".kb/**"
+  - ".ua/**"
+  - "docs/generated/**"
+  - "repomix-output.*"
+
+read_only: false

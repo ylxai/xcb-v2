@@ -53,12 +53,16 @@ memakai binary hasil build host 24.04 untuk worker 22.04 — lihat
 
 | Path | Isi |
 |---|---|
-| `src/` | miner XCB (RandomY) + backend CONN (RandomX V2) |
+| `src/` | miner satu biner: XCB (RandomY), CONN (RandomX V2), BLOZ, ZCD |
 | `external/` | submodule RandomY/FTXUI + RandomX V2 vendored |
 | `labs/` | lab studi keamanan (rootkit, hook, packer) — bukan bagian runtime |
 | `ops/fleet/` | deploy, rollback, monitoring fleet |
 | `ops/systemd/` | unit systemd + contoh environment |
-| `docs/` | handoff repo & screenshot dashboard |
+| `docs/kb/` | knowledge base: arsitektur, operasi, runbook, ADR |
+| `docs/` | handoff repo, audit, & screenshot dashboard |
+
+Perubahan perilaku (kode, unit, skrip operasi) harus memperbarui dokumen
+terkait di `docs/kb/` dalam PR yang sama.
 
 ## Lisensi
 
