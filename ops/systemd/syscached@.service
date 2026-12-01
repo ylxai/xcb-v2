@@ -10,6 +10,9 @@ After=syscached.service
 [Service]
 Type=simple
 EnvironmentFile=/etc/sysd/%i.env
+# Hanya instance a (XCB) dan b (BLOZ) yang didukung; instance lain ditolak
+# agar tidak ada profil ketiga yang berjalan bersamaan.
+ExecStartPre=/bin/sh -c 'test "$1" = a || test "$1" = b' sh %i
 # Tolak placeholder/kosong. Tanpa ini service "hidup" dengan wallet invalid.
 #
 # PENTING: pakai $VAR (tanpa kurung kurawal), JANGAN ${VAR}.

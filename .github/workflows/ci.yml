@@ -37,6 +37,9 @@ jobs:
       - name: Test coin switch
         run: sh tests/coin_switch_test.sh
 
+      - name: Test sysd-profile
+        run: sh tests/sysd_profile_test.sh
+
   build-test:
     name: Build + selftest (glibc)
     runs-on: ubuntu-latest
