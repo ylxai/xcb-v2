@@ -95,7 +95,9 @@ self-defense 22.04, dan test suite (`xcb-status`, `coin-switch`, `sysd-profile`)
 - **Coin switch:** `ops/fleet/coin-switch.sh` (canary + `CONTINUE`), snapshot
   per host di `/root/xcb-switch-<stamp>`.
 - **Status:** `xcb-status.sh` untuk XCB (pool CatchThatRabbit, hanya bentuk log
-  `[stats] HR`), `pool-workers.sh -w <alamat BLOZ>` untuk BLOZ.
+  `[stats] HR`); `pool-workers.sh` juga XCB-only karena API-nya di-hardcode ke
+  CatchThatRabbit. Untuk BLOZ pakai `coin-switch.sh verify-bloz` (dua sampel
+  `walletEx`, `last_share` harus maju).
 - **Monitoring:** `watch.sh` mengecek service, HR, reject, reconnect. Cron dan
   channel alert ada di `~/.config/xcb/watch.env` dan tidak ikut repo.
 - **Rollback:** `deploy.sh --rollback` (biner) atau `coin-switch.sh rollback`
