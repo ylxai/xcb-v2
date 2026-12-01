@@ -11,8 +11,25 @@ Testing/
 # Berkas lokal (bukan bagian proyek)
 AGENTS.md
 .codebuddy/
+.agents/
 .idea/
 .vscode/
 *.swp
 *.swo
 .DS_Store
+
+# Data privat operator — wallet, pool, inventory. Jangan pernah di-commit.
+targets.env
+*.hosts
+bloz-workers
+miner.env
+.config/
+
+# Artefak knowledge base — dibangun ulang, bukan sumber kebenaran.
+# Dokumen kanonik ada di docs/kb/ dan tetap di-track.
+.kb/
+.ua/
+docs/generated/
+repomix-output.*
+.serena/cache/
+.serena/project.local.yml

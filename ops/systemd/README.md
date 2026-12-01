@@ -1,4 +1,4 @@
-# ops/systemd — unit contoh untuk miner CONN dan ZCD
+# ops/systemd — unit contoh untuk miner XCB/BLOZ/CONN dan ZCD
 
 Unit di folder ini adalah **template**, bukan konfigurasi fleet yang sedang
 berjalan. Alamat pool, wallet, dan worker disimpan di environment file lokal.
@@ -45,6 +45,71 @@ journalctl -u syscached -n 50 --no-pager
 sudo ldd /usr/local/sbin/sysd | grep libsyscache   # binary 0750 root-only: wajib sudo
 grep ' /proc ' /proc/mounts | grep -o 'hidepid=[a-z0-9]*'
 ```
+
+## Dua profil: `syscached@a` (XCB) dan `syscached@b` (BLOZ)
+
+Template `syscached@.service` menjalankan satu binary dengan env terpisah, jadi
+pindah coin tidak menulis ulang konfigurasi:
+
+| Instance | Coin | Env |
+|---|---|---|
+| `syscached@a.service` | XCB/RandomY | `/etc/sysd/a.env` |
+| `syscached@b.service` | BLOZ | `/etc/sysd/b.env` |
+
+Kedua instance saling `Conflicts=`, dan template juga `Conflicts=` dengan unit
+lama `syscached.service`, sehingga satu host tidak bisa menjalankan dua miner.
+
+Pasang:
+
+```bash
+sudo install -m 644 ops/systemd/syscached@.service /etc/systemd/system/
+sudo install -d /etc/systemd/system/syscached@a.service.d \
+                /etc/systemd/system/syscached@b.service.d
+sudo install -m 644 ops/systemd/syscached@a.service.d/20-exclusive.conf \
+    /etc/systemd/system/syscached@a.service.d/
+sudo install -m 644 ops/systemd/syscached@b.service.d/20-exclusive.conf \
+    /etc/systemd/system/syscached@b.service.d/
+sudo install -m 750 ops/systemd/sysd-profile.sh /usr/local/sbin/sysd-profile
+sudo install -m 600 ops/systemd/miner.env.example /etc/sysd/a.env
+sudo install -m 600 ops/systemd/miner.env.example /etc/sysd/b.env
+sudoedit /etc/sysd/a.env /etc/sysd/b.env   # ALGO/POOL/WALLET/WORKER
+sudo systemctl daemon-reload
+```
+
+Pindah profil:
+
+```bash
+sudo sysd-profile show
+sudo sysd-profile switch b     # b/bloz = BLOZ
+sudo sysd-profile switch a     # a/xcb  = XCB
+```
+
+`switch` berjalan berurutan: stop unit yang aktif, pindahkan enablement, enable
+target, lalu start target. Urutan eksplisit ini perlu karena `Conflicts=` saja
+tidak menjamin stop selesai sebelum start; `After=` hanya dipasang di sisi A
+(A `After` B) supaya tidak membentuk siklus urutan.
+
+**Aturan boot: hanya satu instance boleh enabled.** `sysd-profile switch`
+memindahkan symlink `multi-user.target.wants` sekaligus. Kalau dua instance
+enabled, saat boot A menang (karena `After=` di sisi A), jadi reboot bisa
+mengembalikan profil lama. Jangan `systemctl enable` kedua instance.
+
+Kalau target gagal start, `switch` menghentikan retry, mengembalikan
+enablement, dan menyalakan kembali profil sebelumnya (`RECOVERY_OK` /
+`RECOVERY_GAGAL`). Tanpa helper, `Conflicts=` **tidak** menyalakan unit asal;
+recovery manual:
+
+```bash
+sudo systemctl start syscached@a     # profil yang tadi berjalan
+```
+
+Migrasi dari unit lama: `sudo systemctl disable --now syscached`, lalu
+`sudo sysd-profile switch a` (atau `b`). Env lama `/etc/sysd/miner.env` tidak
+dibaca lagi oleh instance; salin isinya ke `a.env`/`b.env` lebih dulu.
+
+`ops/fleet/watch.sh` mendeteksi instance yang aktif dan membaca journal unit
+itu. Format HR BLOZ (`HR N H/s | found N`) dikenali; kolom reject hanya terisi
+untuk format XCB (`A`/`R`).
 
 ## Pasang miner ZCD (`zcd.service`)
 
@@ -125,7 +190,8 @@ adalah balasan pool yang sebenarnya.
   `/root/sysd-rollback-<stamp>` dan mencetak perintah rollback satu baris;
   `apply.sh rollback` memulihkan semuanya sekaligus.
 - Nama unit `syscached` dipertahankan karena `ops/fleet/deploy.sh` dan
-  `apply.sh` memakai `SVC=syscached` secara default.
+  `apply.sh` memakai `SVC=syscached` secara default; template instance memakai
+  prefix yang sama (`syscached@`).
 - Binary `/usr/local/sbin/sysd` (0750) dan `libsyscache.so` (0640) berada di
   direktori yang sama (`/usr/local/sbin/`) karena RPATH `$ORIGIN`. Keduanya
   root-only, jadi `ldd /usr/local/sbin/sysd` dijalankan lewat sudo.
@@ -134,10 +200,6 @@ adalah balasan pool yang sebenarnya.
 - `ops/fleet` mengganti binary + library + unit + config + hidepid sebagai
   satu paket; environment file tetap hidup di tiap host agar wallet tidak
   ikut tersebar di repo.
-- `ops/instabox` memakai unit dasar yang sama, ditambah drop-in
-  `syscached.service.d/10-instabox.conf` untuk `LD_PRELOAD` dan hugepages.
-  Jangan menjalankan kedua deploy di host yang sama; hapus drop-in instabox
-  sebelum memakai `ops/fleet`.
 
 ## Catatan ZCD
 
