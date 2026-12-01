@@ -73,6 +73,13 @@ case $1 in
     show) printf '%s\n' "$pid" ;;
     stop)
         [ "${MOCK_STOP_FAIL:-0}" = 0 ] || exit 1
+        if [ "${MOCK_STOP_SIGNAL:-0}" = 1 ]; then
+            # Sinyal tiba saat systemctl stop berjalan: unit sudah berhenti,
+            # lalu skrip menerima TERM.
+            printf 'inactive 0\n' > "$MOCK_SVC_STATE"
+            kill -TERM "$PPID"
+            exit 0
+        fi
         printf 'inactive 0\n' > "$MOCK_SVC_STATE" ;;
     start)
         [ "${MOCK_START_FAIL:-0}" = 0 ] || exit 1
@@ -671,6 +678,42 @@ cmp -s "$XCB_MINER_ENV" "$tmp/live-before-sig" ||
     fail 'interrupted rollback left the wrong config'
 [ "$(cut -d' ' -f1 "$MOCK_SVC_STATE")" = active ] ||
     fail 'interrupted rollback did not restore the service'
+
+# Sinyal saat systemctl stop sedang berjalan (switch): unit sudah berhenti,
+# jadi trap harus memulihkan snapshot dan menyalakan miner lagi.
+printf 'ALGO=randomy\nPOOL=old:1\nWALLET=oldwallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_MINER_ENV"
+cp "$XCB_MINER_ENV" "$tmp/miner.env.before-stop-signal"
+printf 'active 4242\n' > "$MOCK_SVC_STATE"
+set +e
+out=$(MOCK_STOP_SIGNAL=1 XCB_SWITCH_REMOTE=1 sh "$script" switch bloz eu.rplant.xyz:7170 \
+    bzaddress SIGSTOPSW 2 2>&1)
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'interrupted switch during stop returned success'
+assert_contains "$out" 'INTERRUPTED: memulihkan snapshot SIGSTOPSW'
+cmp -s "$XCB_MINER_ENV" "$tmp/miner.env.before-stop-signal" ||
+    fail 'interrupted switch during stop left the wrong config'
+[ "$(cut -d' ' -f1 "$MOCK_SVC_STATE")" = active ] ||
+    fail 'interrupted switch during stop did not restart the miner'
+
+# Sinyal saat stop pada rollback: config pra-rollback dipasang kembali dan
+# service dinyalakan lagi, bukan ditinggal mati.
+mkdir -p "$XCB_SWITCH_ROOT-ROLLSTOPSIG"
+printf 'ALGO=randomy\nPOOL=old:1\nWALLET=oldwallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_SWITCH_ROOT-ROLLSTOPSIG/miner.env"
+printf 'active\n' > "$XCB_SWITCH_ROOT-ROLLSTOPSIG/service.state"
+printf 'ALGO=bloz\nPOOL=live:9\nWALLET=livewallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_MINER_ENV"
+cp "$XCB_MINER_ENV" "$tmp/live-before-rollstop"
+printf 'active 4242\n' > "$MOCK_SVC_STATE"
+set +e
+out=$(MOCK_STOP_SIGNAL=1 XCB_SWITCH_REMOTE=1 sh "$script" rollback ROLLSTOPSIG 2>&1)
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'interrupted rollback during stop returned success'
+assert_contains "$out" 'INTERRUPTED: memulihkan config pra-rollback'
+cmp -s "$XCB_MINER_ENV" "$tmp/live-before-rollstop" ||
+    fail 'interrupted rollback during stop left the wrong config'
+[ "$(cut -d' ' -f1 "$MOCK_SVC_STATE")" = active ] ||
+    fail 'interrupted rollback during stop did not restart the miner'
 
 printf 'ALGO=bloz\nPOOL=live:9\nWALLET=livewallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_MINER_ENV"
 cp "$XCB_MINER_ENV" "$tmp/live-before-stopfail"

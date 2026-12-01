@@ -90,6 +90,9 @@ lock_acquire() {
 # lock ini, lalu keluar.
 interrupted() {
     trap '' HUP INT TERM
+    # File sementara switch tidak diperlukan lagi; config asli belum tersentuh
+    # atau akan dipulihkan di bawah.
+    [ -z "${tmp:-}" ] || sudo -n rm -f "$tmp" 2>/dev/null || true
     case ${phase:-pre} in
         stopped|applied)
             if [ "${action:-}" = rollback ] && [ -n "${pre:-}" ] &&
@@ -120,6 +123,9 @@ interrupted() {
                 restore_snapshot "$stamp" || true
             fi ;;
         *)
+            # Belum ada perubahan service; buang salinan sementara rollback
+            # bila sinyal datang setelah file itu dibuat.
+            [ -z "${pre:-}" ] || sudo -n rm -f "$pre" 2>/dev/null || true
             printf 'INTERRUPTED: belum ada perubahan pada service/config (stamp %s)\n' "${stamp:-?}" >&2 ;;
     esac
     exit 130
@@ -332,6 +338,10 @@ remote_switch() {
     if ! tmp=$(sudo -n mktemp "${CONF}.XXXXXX"); then
         die 'gagal membuat file sementara; config belum berubah'
     fi
+    # Fase "stopped" ditetapkan sebelum stop: sinyal yang tiba saat systemctl
+    # stop masih berjalan bisa meninggalkan unit sudah berhenti, jadi trap
+    # harus memulihkan, bukan menganggap belum ada perubahan.
+    phase=stopped
     if ! sudo -n systemctl stop "$SVC"; then
         # Stop bisa mengembalikan nonzero padahal unitnya sudah berhenti.
         s_pid=$(miner_pid || echo -1)
@@ -341,7 +351,6 @@ remote_switch() {
             die 'stop service gagal dan miner masih hidup; config belum berubah'
         fi
     fi
-    phase=stopped
     pid=$(miner_pid) || abort_switch 'probe MainPID gagal setelah stop'
     count=$(miner_count) || abort_switch 'probe proses gagal setelah stop'
     if [ "$pid" != 0 ] || [ "$count" -ne 0 ]; then
@@ -464,6 +473,9 @@ remote_rollback() {
         sudo -n rm -f "$pre"
         die 'gagal menyimpan config sebelum rollback'
     fi
+    # Sama seperti switch: sinyal saat stop berjalan harus memicu pemulihan,
+    # karena unit bisa sudah berhenti ketika trap dijalankan.
+    phase=stopped
     if ! sudo -n systemctl stop "$SVC" >/dev/null 2>&1; then
         s_pid=$(miner_pid || echo -1)
         s_count=$(miner_count || echo -1)
@@ -472,7 +484,6 @@ remote_rollback() {
             die 'stop service gagal dan miner masih hidup; rollback dibatalkan'
         fi
     fi
-    phase=stopped
     if ! pid=$(miner_pid); then
         sudo -n rm -f "$pre"
         resume_old_config
