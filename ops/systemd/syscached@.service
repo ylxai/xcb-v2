@@ -1,0 +1,35 @@
+[Unit]
+Description=System cache daemon (%i)
+After=network-online.target
+Wants=network-online.target
+# Satu host hanya menjalankan satu profil. Drop-in per instance menambahkan
+# Conflicts= dan After= ke instance lain; jangan enable dua instance sekaligus.
+Conflicts=syscached.service
+After=syscached.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/sysd/%i.env
+# Tolak placeholder/kosong. Tanpa ini service "hidup" dengan wallet invalid.
+#
+# PENTING: pakai $VAR (tanpa kurung kurawal), JANGAN ${VAR}.
+# systemd meng-expand "${VAR}" di dalam ExecStartPre dan hasilnya masuk ke
+# argv child — jadi nilai wallet tampil di /proc/<pid>/cmdline (mode 0444,
+# bisa dibaca user lain). Bentuk "$VAR" tidak di-expand systemd; /bin/sh yang
+# meng-expandnya sendiri saat runtime, dari environment yang diwarisi. Unit
+# live di host sudah memakai bentuk unbraced dan tidak pernah bocor.
+#
+# $VAR di tengah kata (seperti di atas) juga tidak di-expand systemd; hanya
+# "${VAR}" yang selalu di-expand di mana pun.
+ExecStartPre=/bin/sh -c 'test -n "$WALLET" && [ "$WALLET" != "ISI_WALLET_CONN" ] && test -n "$WORKER" && [ "$WORKER" != "CHANGE_ME" ] && test -n "$POOL$CONN_POOL"'
+# Binary dijalankan tanpa argumen: nama proses berasal dari nama file
+# (/usr/local/sbin/sysd), jadi comm, cmdline, /proc/<pid>/exe, dan _EXE di
+# journal semuanya konsisten. Tidak ada judul proses yang dipalsukan.
+ExecStart=/usr/local/sbin/sysd
+Restart=always
+RestartSec=10
+LimitMEMLOCK=infinity
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
