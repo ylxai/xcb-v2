@@ -12,6 +12,11 @@ WAIT_S=${WAIT_S:-120}
 HOSTS_FILE=${XCB_SWITCH_HOSTS:-$HOME/.config/xcb/switch.hosts}
 MODE=${1:-}
 
+# Variabel sementara selalu dimulai kosong: lingkungan pemanggil tidak boleh
+# bisa menunjuk file yang nanti dihapus trap.
+tmp=
+pre=
+
 usage() {
     cat <<'EOF'
 Pakai:
@@ -95,28 +100,30 @@ interrupted() {
     [ -z "${tmp:-}" ] || sudo -n rm -f "$tmp" 2>/dev/null || true
     case ${phase:-pre} in
         stopped|applied)
-            if [ "${action:-}" = rollback ] && [ -n "${pre:-}" ] &&
-               sudo -n test -f "$pre"; then
-                # Rollback terputus: hentikan miner dulu, supaya config yang
-                # dipasang kembali tidak berbeda dari yang masih berjalan.
-                printf 'INTERRUPTED: memulihkan config pra-rollback\n' >&2
-                stop_ok=0
-                if sudo -n systemctl stop "$SVC" >/dev/null 2>&1; then
-                    stop_ok=1
-                else
+            if [ "${action:-}" = rollback ]; then
+                if [ -n "${pre:-}" ] && sudo -n test -f "$pre"; then
+                    # Rollback terputus: hentikan miner dulu, supaya config yang
+                    # dipasang kembali tidak berbeda dari yang masih berjalan.
+                    printf 'INTERRUPTED: memulihkan config pra-rollback\n' >&2
+                    # Status exit stop tidak menentukan; probe yang memastikan
+                    # tidak ada miner tersisa sebelum config diganti.
+                    sudo -n systemctl stop "$SVC" >/dev/null 2>&1 || true
                     ip=$(miner_pid || echo -1)
                     ic=$(miner_count || echo -1)
-                    if [ "$ip" = 0 ] && [ "$ic" -eq 0 ]; then
-                        stop_ok=1
-                    fi
-                fi
-                if [ "$stop_ok" -eq 1 ] && install_config_atomic "$pre"; then
-                    sudo -n rm -f "$pre"
-                    if [ "$live_state" = active ]; then
-                        sudo -n systemctl start "$SVC" || true
+                    if [ "$ip" != 0 ] || [ "$ic" -ne 0 ]; then
+                        printf 'INTERRUPTED: miner masih hidup; config pra-rollback di %s\n' "$pre" >&2
+                    elif ! install_config_atomic "$pre"; then
+                        printf 'INTERRUPTED: gagal memasang config pra-rollback di %s\n' "$pre" >&2
+                    else
+                        sudo -n rm -f "$pre"
+                        if [ "$live_state" = active ]; then
+                            sudo -n systemctl start "$SVC" || true
+                        fi
                     fi
                 else
-                    printf 'INTERRUPTED: miner masih hidup; config pra-rollback di %s\n' "$pre" >&2
+                    # Rollback sudah selesai atau dibatalkan (salinan pra-rollback
+                    # sudah dibuang); jangan mengubah apa pun lagi.
+                    printf 'INTERRUPTED: rollback sudah selesai/dibatalkan; tidak ada perubahan\n' >&2
                 fi
             else
                 printf 'INTERRUPTED: memulihkan snapshot %s\n' "$stamp" >&2
@@ -136,10 +143,9 @@ interrupted() {
 # sebagai RECOVERY_GAGAL, bukan diklaim berhasil.
 restore_snapshot() {
     r_stamp=$1
-    if ! sudo -n systemctl stop "$SVC" >/dev/null 2>&1; then
-        printf 'RECOVERY_GAGAL stop stamp=%s\n' "$r_stamp" >&2
-        return 1
-    fi
+    # Stop bisa mengembalikan nonzero padahal unitnya sudah berhenti. Yang
+    # menentukan adalah probe PID/proses di bawah, bukan status exit systemctl.
+    sudo -n systemctl stop "$SVC" >/dev/null 2>&1 || true
     r_pid=$(miner_pid) || { printf 'RECOVERY_GAGAL probe_pid stamp=%s\n' "$r_stamp" >&2; return 1; }
     r_count=$(miner_count) || { printf 'RECOVERY_GAGAL probe_ps stamp=%s\n' "$r_stamp" >&2; return 1; }
     if [ "$r_pid" != 0 ] || [ "$r_count" -ne 0 ]; then
@@ -419,9 +425,8 @@ remote_switch() {
 # pra-rollback bila host sebelumnya memang aktif. Bila pemulihan juga gagal,
 # file $pre dipertahankan agar operator masih punya salinannya.
 rollback_recover() {
-    if ! sudo -n systemctl stop "$SVC" >/dev/null 2>&1; then
-        die "config historis gagal; stop untuk pemulihan gagal, salinan pra-rollback di $1"
-    fi
+    # Status exit stop tidak menentukan; probe di bawah yang memutuskan.
+    sudo -n systemctl stop "$SVC" >/dev/null 2>&1 || true
     rp=$(miner_pid || echo -1)
     rc=$(miner_count || echo -1)
     if [ "$rp" != 0 ] || [ "$rc" -ne 0 ]; then
