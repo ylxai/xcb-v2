@@ -27,7 +27,10 @@ UA='Mozilla/5.0'
 INTERVAL=0
 WALLET=${WALLET:-}
 ALLHOSTS=0
-CONF=/etc/sysd/miner.env
+CONF=${XCB_MINER_ENV:-/etc/sysd/miner.env}
+SSH_USER=${SSH_USER:-ubuntu}
+SSH_KEY=${SSH_KEY:-$HOME/.ssh/id_rsa}
+SSH_TIMEOUT=${SSH_TIMEOUT:-30}
 SELF=$(cd "$(dirname "$0")" 2>/dev/null && pwd)/$(basename "$0")
 
 usage() {
@@ -40,6 +43,9 @@ Pakai: sh xcb-status.sh [-w WALLET] [-r REGION] [-i DETIK] [-H] [-h]
   -H          periksa juga semua host di ~/.config/xcb/fleet.hosts
   -h          bantuan ini
 
+SSH_USER=${SSH_USER:-ubuntu}, SSH_KEY=${SSH_KEY:-~/.ssh/id_rsa},
+SSH_TIMEOUT=${SSH_TIMEOUT:-30} (batas waktu tiap host).
+Host key harus sudah ada di ~/.ssh/known_hosts.
 Jalankan sebagai user biasa, bukan `sudo sh`: hop SSH harus memakai key user.
 EOF
 }
@@ -65,6 +71,11 @@ case $INTERVAL in
         echo "interval tidak valid: '$INTERVAL' (detik, bilangan bulat >= 0)" >&2
         exit 2 ;;
 esac
+case $SSH_TIMEOUT in
+    ''|*[!0-9]*|0)
+        echo "SSH_TIMEOUT tidak valid: '$SSH_TIMEOUT' (detik, bilangan bulat > 0)" >&2
+        exit 2 ;;
+esac
 
 API="https://${REGION}-api.catchthatrabbit.com/v2/api"
 
@@ -88,14 +99,41 @@ WALLET=${WALLET%%.*}
 
 # fleet.hosts milik user yang memanggil, bukan root: `sudo sh` membuat $HOME
 # jadi /root, dan file-nya ada di ~/.config/xcb milik ubuntu.
-HOSTS=""
-for cand in "$HOME/.config/xcb/fleet.hosts" \
-            "${SUDO_USER:+/home/$SUDO_USER/.config/xcb/fleet.hosts}" \
-            /home/ubuntu/.config/xcb/fleet.hosts; do
-    [ -n "$cand" ] && [ -f "$cand" ] && { HOSTS=$cand; break; }
-done
+HOSTS=${XCB_FLEET_HOSTS:-}
+if [ -z "$HOSTS" ]; then
+    for cand in "$HOME/.config/xcb/fleet.hosts" \
+                "${SUDO_USER:+/home/$SUDO_USER/.config/xcb/fleet.hosts}" \
+                /home/ubuntu/.config/xcb/fleet.hosts; do
+        [ -n "$cand" ] && [ -f "$cand" ] && { HOSTS=$cand; break; }
+    done
+fi
 
 # ---------------------------------------------------------------- sisi host
+
+# fleet.hosts berisi hostname/IP sederhana, bukan opsi ssh atau perintah shell.
+valid_host_label() {
+    case $1 in
+        ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) return 1 ;;
+    esac
+}
+
+parse_host_entry() {
+    entry=$(printf '%s\n' "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+    [ -n "$entry" ] || return 1
+    case $entry in
+        \#*) return 1 ;;
+        *=*) ;;
+        *) return 2 ;;
+    esac
+
+    HOST_NAME=$(printf '%s\n' "${entry%%=*}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+    HOST_ADDR=$(printf '%s\n' "${entry#*=}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+    valid_host_label "$HOST_NAME" || return 2
+    case $HOST_ADDR in
+        ''|-*|*[!a-zA-Z0-9._:-]*) return 2 ;;
+    esac
+    return 0
+}
 
 # Cetak satu baris tabel untuk host tempat fungsi ini jalan.
 probe_host() {
@@ -104,24 +142,83 @@ probe_host() {
         printf '%-18s %s\n' "$lbl" "tanpa systemd — bukan host miner"
         return 0
     fi
-    state=$(systemctl is-active syscached 2>/dev/null || true)
-    pid=$(systemctl show -p MainPID --value syscached 2>/dev/null || echo 0)
-    start=$(systemctl show -p ActiveEnterTimestamp --value syscached 2>/dev/null || true)
-    j=$(sudo -n journalctl -u syscached --since "$start" --no-pager 2>/dev/null) || {
-        printf '%-18s %s\n' "$lbl" "tidak bisa baca journal (jalankan dengan sudo)"; return 0; }
-    err=$(printf '%s\n' "$j" | grep -c "Auth error")
-    err=$((err + $(printf '%s\n' "$j" | grep -c "reconnecting in")))
-    err=$((err + $(printf '%s\n' "$j" | grep -c "submit pool gagal")))
-    last=$(printf '%s\n' "$j" | grep "\[stats\] HR" | tail -1 | sed 's/.*\[stats\] //')
-    job=$(printf '%s\n' "$j" | grep "New job" | tail -1 | awk '{print $3}')
-    if [ -z "$last" ]; then
-        printf '%-18s %-8s %-7s %s\n' "$lbl" "$state" "$pid" "belum ada baris stats"
+    attempt=0
+    while [ "$attempt" -lt 2 ]; do
+        attempt=$((attempt + 1))
+        state=$(systemctl is-active syscached 2>/dev/null || true)
+        pid=$(systemctl show -p MainPID --value syscached 2>/dev/null || echo 0)
+        start=$(systemctl show -p ActiveEnterTimestamp --value syscached 2>/dev/null || true)
+        case $start in
+            ''|n/a)
+                printf '%-18s %-8s %-7s %s\n' "$lbl" "${state:-unknown}" "${pid:-0}" "belum ada baris stats"
+                return 0 ;;
+        esac
+
+        err_file=$(mktemp "${TMPDIR:-/tmp}/xcb-status.XXXXXX") || {
+            printf '%-18s %s\n' "$lbl" "gagal membuat berkas sementara"; return 0; }
+        journal_error=$(mktemp "${TMPDIR:-/tmp}/xcb-status-error.XXXXXX") || {
+            rm -f "$err_file"
+            printf '%-18s %s\n' "$lbl" "gagal membuat berkas sementara"; return 0; }
+        # The unprivileged script owns these temporary output files.
+        # shellcheck disable=SC2024
+        sudo -n journalctl -u syscached --since "$start" --no-pager --output=cat --grep='Auth error|reconnecting in|submit pool gagal' > "$err_file" 2> "$journal_error"
+        journal_status=$?
+        if [ "$journal_status" -ne 0 ] &&
+            { [ "$journal_status" -ne 1 ] || [ -s "$journal_error" ]; }; then
+            rm -f "$err_file" "$journal_error"
+            printf '%-18s %-8s %-7s %s\n' "$lbl" "${state:-unknown}" "${pid:-0}" \
+                "tidak bisa baca journal (jalankan dengan sudo)"
+            return 0
+        fi
+        err=0
+        [ "$journal_status" -eq 0 ] && err=$(awk 'END { print NR + 0 }' "$err_file")
+        rm -f "$err_file"
+        rm -f "$journal_error"
+
+        stats_line=$(sudo -n journalctl -u syscached --since "$start" --no-pager \
+            --output=cat --grep='\[stats\] HR' -n 1 2>/dev/null) || {
+            printf '%-18s %-8s %-7s %s\n' "$lbl" "${state:-unknown}" "${pid:-0}" \
+                "tidak bisa baca journal (jalankan dengan sudo)"
+            return 0
+        }
+        job_line=$(sudo -n journalctl -u syscached --since "$start" --no-pager \
+            --output=cat --grep='New job' -n 1 2>/dev/null) || {
+            printf '%-18s %-8s %-7s %s\n' "$lbl" "${state:-unknown}" "${pid:-0}" \
+                "tidak bisa baca journal (jalankan dengan sudo)"
+            return 0
+        }
+        start_after=$(systemctl show -p ActiveEnterTimestamp --value syscached 2>/dev/null || true)
+        [ "$start" = "$start_after" ] && break
+    done
+
+    if [ "$start" != "$start_after" ]; then
+        state=$(systemctl is-active syscached 2>/dev/null || true)
+        pid=$(systemctl show -p MainPID --value syscached 2>/dev/null || echo 0)
+        printf '%-18s %-8s %-7s %s\n' "$lbl" "${state:-unknown}" "${pid:-0}" \
+            "service berubah saat pengecekan; coba lagi"
         return 0
     fi
-    # HR 1.89 kH/s (avg ..) | A 2 R 0 W 0 | diff 4.04M | pool | job x
-    printf '%s\n' "$last" | awk -v lbl="$lbl" -v st="$state" -v pid="$pid" -v job="${job:-none}" -v err="$err" '
-        { printf "%-18s %-8s %-7s %-4s %-3s %-9s %-7s %-10s %s\n",
-                 lbl, st, pid, $9, $11, $2 $3, $16, job, err }'
+    if [ -z "$stats_line" ]; then
+        printf '%-18s %-8s %-7s %s\n' "$lbl" "${state:-unknown}" "${pid:-0}" "belum ada baris stats"
+        return 0
+    fi
+
+    stats_line=$(printf '%s\n' "$stats_line" | sed 's/^.*\[stats\] //')
+    job=$(printf '%s\n' "$job_line" | sed -n 's/^.*New job \([^ ]*\).*/\1/p')
+    # Ambil metrik dari label A/R/diff agar tidak bergantung pada posisi prefix
+    # timestamp/tag yang berbeda antar format keluaran journalctl.
+    printf '%s\n' "$stats_line" | awk -v lbl="$lbl" -v st="${state:-unknown}" \
+        -v pid="${pid:-0}" -v job="${job:-none}" -v err="$err" '
+        {
+            rate = $2 $3
+            for (i = 1; i < NF; i++) {
+                if ($i == "A") accepted = $(i + 1)
+                if ($i == "R") rejected = $(i + 1)
+                if ($i == "diff") diff = $(i + 1)
+            }
+            printf "%-18s %-8s %-7s %-4s %-3s %-9s %-7s %-10s %s\n",
+                   lbl, st, pid, accepted, rejected, rate, diff, job, err
+        }'
 }
 
 # ---------------------------------------------------------------- sisi pool
@@ -174,15 +271,25 @@ render_pool() {
     # share valid pertama, jadi ini daftar "belum dapat share", bukan mati.
     hosts_file=$HOSTS
     if [ -n "$hosts_file" ]; then
-        names=$(printf '%s\n' "$wrk" | jq -r '.workers | keys[]' 2>/dev/null)
         missing=""
-        while IFS='=' read -r h _; do
-            [ -n "${h:-}" ] || continue
-            case $h in \#*) continue ;; esac
-            printf '%s\n' "$names" | grep -qx "$h" || missing="$missing $h"
+        while IFS= read -r line || [ -n "$line" ]; do
+            parse_host_entry "$line"
+            entry_status=$?
+            [ "$entry_status" -eq 1 ] && continue
+            if [ "$entry_status" -ne 0 ]; then
+                echo "fleet.hosts: entri tidak valid, dilewati" >&2
+                HOST_FILE_STATUS=1
+                continue
+            fi
+            if ! printf '%s\n' "$wrk" | jq -e --arg name "$HOST_NAME" \
+                '.workers | has($name)' >/dev/null 2>&1; then
+                missing="$missing $HOST_NAME"
+            fi
         done < "$hosts_file"
         if [ -n "$missing" ]; then
             printf 'Belum tercatat di pool:%s\n' "$missing"
+        elif [ "$HOST_FILE_STATUS" -ne 0 ]; then
+            printf 'Sebagian entri fleet.hosts tidak dapat diperiksa.\n'
         else
             printf 'Semua host di fleet.hosts sudah tercatat di pool.\n'
         fi
@@ -192,8 +299,14 @@ render_pool() {
 # ---------------------------------------------------------------- alur
 
 render_all() {
-    render_pool
+    HOST_FILE_STATUS=0
+    if render_pool; then
+        pool_status=0
+    else
+        pool_status=$?
+    fi
     printf '\n'
+    host_status=$HOST_FILE_STATUS
     if [ "$ALLHOSTS" -eq 1 ]; then
         hosts_file=$HOSTS
         if [ -z "$hosts_file" ]; then
@@ -202,19 +315,44 @@ render_all() {
         fi
         printf '%-18s %-8s %-7s %-4s %-3s %-9s %-7s %-10s %s\n' \
             HOST STATE PID "A" "R" HR DIFF JOB ERR
-        while IFS='=' read -r name addr; do
-            [ -n "${name:-}" ] || continue
-            case $name in \#*) continue ;; esac
-            if [ "$addr" = "local" ]; then
-                probe_host "$name"
-            elif [ -r "$SELF" ]; then
-                # Script dikirim sebagai stdin, jadi JANGAN pakai ssh -n.
-                ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=8 \
-                    ubuntu@"$addr" "XCBLBL='$name' sh -s" < "$SELF" 2>/dev/null |
-                    grep -v "post-quantum\|store now\|openssh.com/pq" ||
-                    printf '%-18s %s\n' "$name" "tidak terjangkau"
+        while IFS= read -r line || [ -n "$line" ]; do
+            parse_host_entry "$line"
+            entry_status=$?
+            [ "$entry_status" -eq 1 ] && continue
+            if [ "$entry_status" -ne 0 ]; then
+                printf '%-18s %s\n' "fleet.hosts" "entri fleet.hosts tidak valid"
+                host_status=1
+                continue
+            fi
+            if [ "$HOST_ADDR" = "local" ]; then
+                probe_host "$HOST_NAME"
+            elif [ ! -r "$SELF" ]; then
+                printf '%-18s %s\n' "$HOST_NAME" "butuh file script (bukan pipe) untuk -H"
+                host_status=1
+            elif ! command -v timeout >/dev/null 2>&1; then
+                printf '%-18s %s\n' "$HOST_NAME" "timeout command tidak ditemukan"
+                host_status=1
             else
-                printf '%-18s %s\n' "$name" "butuh file script (bukan pipe) untuk -H"
+                remote_output=$(mktemp "${TMPDIR:-/tmp}/xcb-status-ssh.XXXXXX") || {
+                    printf '%-18s %s\n' "$HOST_NAME" "gagal membuat berkas sementara"
+                    host_status=1
+                    continue
+                }
+                if timeout "$SSH_TIMEOUT" ssh -q -o BatchMode=yes \
+                    -o StrictHostKeyChecking=yes -o ConnectTimeout=8 -i "$SSH_KEY" \
+                    "$SSH_USER@$HOST_ADDR" "XCBLBL=$HOST_NAME sh -s" \
+                    < "$SELF" > "$remote_output" 2>/dev/null; then
+                    cat "$remote_output"
+                else
+                    ssh_status=$?
+                    if [ "$ssh_status" -eq 124 ] || [ "$ssh_status" -eq 137 ]; then
+                        printf '%-18s %s\n' "$HOST_NAME" "timeout setelah ${SSH_TIMEOUT}s"
+                    else
+                        printf '%-18s %s\n' "$HOST_NAME" "tidak terjangkau"
+                    fi
+                    host_status=1
+                fi
+                rm -f "$remote_output"
             fi
         done < "$hosts_file"
     else
@@ -223,6 +361,8 @@ render_all() {
         probe_host "$(hostname)"
         printf '(pakai -H untuk semua host di fleet.hosts)\n'
     fi
+    [ "$pool_status" -eq 0 ] || return "$pool_status"
+    return "$host_status"
 }
 
 # Dipanggil oleh -H di host tujuan: periksa host itu saja lalu keluar.
