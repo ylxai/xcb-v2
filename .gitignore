@@ -11,8 +11,16 @@ Testing/
 # Berkas lokal (bukan bagian proyek)
 AGENTS.md
 .codebuddy/
+.agents/
 .idea/
 .vscode/
 *.swp
 *.swo
 .DS_Store
+
+# Data privat operator — wallet, pool, inventory. Jangan pernah di-commit.
+targets.env
+*.hosts
+bloz-workers
+miner.env
+.config/
