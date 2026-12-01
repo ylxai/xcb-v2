@@ -35,7 +35,7 @@ kedua backend (`--version` mencantumkan `randomy` dan `bloz`).
    lama, jadi batasi file ke canary:
 
    ```sh
-   printf '%s\n' fl > /tmp/bloz-canary-workers
+   echo fl > /tmp/bloz-canary-workers
    sh ops/fleet/coin-switch.sh verify-bloz --wallet <WALLET_BLOZ> \
      --workers /tmp/bloz-canary-workers --max-age 1800 --sample-interval 60
    ```

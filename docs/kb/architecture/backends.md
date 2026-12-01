@@ -8,7 +8,7 @@ share backend lain: share akan ditolak tanpa error yang jelas.
 
 | Algo | PoW | Dataset | Transport default | Aturan share |
 |---|---|---|---|---|
-| `randomy` | RandomY (fork RandomX v1.2.1) | 264 MB full / 256 MB light | ETHPROXY TCP | `SHA3-512(header 40 B)` vs target 64 hex |
+| `randomy` | RandomY (fork RandomX v1.2.1) | 264 MB full / 256 MB light | ETHPROXY TCP | 8 byte pertama digest RandomY, big-endian, `<` target |
 | `conn` | RandomX V2 (VM 384 instruksi) | ~2 GiB | stratum TLS | digest vs target dari template |
 | `bloz` | RandomX v1 (program 256 instruksi) atas header 80 B | ~2 GiB | XMRig `rx/blockzero`, plain | `digest[24..31]` LE `<` target |
 | `zcd` | RandomX V2 | ~2 GiB | XMRig `rx/2`, TLS | `blake2b-256(blob‖digest)[24..31]` LE `<` target |
@@ -21,8 +21,10 @@ share backend lain: share akan ditolak tanpa error yang jelas.
 - Target dari pool bisa 60 hex char (CatchThatRabbit). `TargetNorm` menambal
   ke 64 char — tanpa ini target 65.536× terlalu mudah dan share tidak
   dikreditkan (lihat [audit-history](../reference/audit-history.md)).
-- Header 40 byte di-hash dengan SHA3-512; hot path `sha3_512_40`
-  (`src/Sha3_512.cpp`).
+- Header 40 byte (32 byte header + 8 byte nonce LE) di-hash SHA3-512 menjadi
+  64 byte seed; `randomx_calculate_hash` (RandomY) menghitung digest 32 byte
+  dari seed itu. Nilai share = 8 byte pertama digest, dibaca big-endian,
+  dibandingkan `< target` (`src/Miner.cpp:593-603`).
 - Nonce awal diacak per job (`src/Miner.cpp:74`), supaya dua miner pada job
   yang sama tidak menghitung deret nonce identik.
 - Full mode memakai dataset 264 MB; light mode cache 256 MB. Auto-detect
