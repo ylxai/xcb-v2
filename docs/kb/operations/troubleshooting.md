@@ -24,6 +24,8 @@ dan kadang menyembunyikan masalah.
 | `systemctl stop` menggantung | Build lama memakai `PTRACE_TRACEME` | Cek `--version`; hentikan paksa, pasang build baru |
 | Build gagal `RandomY not found` / `FTXUI not found` | Submodule belum di-init | `git submodule update --init --recursive` |
 | Binary 22.04 tidak mau jalan di 24.04 | Salah arah kompatibilitas | Binary 24.04 tidak untuk worker 22.04; pakai artefak `xcb-2204` |
+| `install.sh`: `xcb tidak ada di <dir>` | Skrip dijalankan dari checkout, bukan dari direktori staging | Ia mengambil artefak dari `dirname $0`; staging 5 file — [runbook](../runbooks/fresh-vps.md) |
+| `sysctl: setting key "vm.mmap_min_addr": Operation not permitted` | File sysctl image menulis kunci yang tidak di-namespace (container); `set -eu` menghentikan installer di langkah sysctl | `systemd-detect-virt`; `sysctl vm.nr_hugepages`; ulangi dengan `--no-hugepages` — [runbook](../runbooks/fresh-vps.md#kalau-sysctl---system-gagal) |
 
 ## Cek cepat satu host
 

@@ -29,6 +29,7 @@ dan sempat basi. `docs/kb/` adalah satu tempat yang:
 | [operations/host-layout.md](operations/host-layout.md) | Path terpasang, unit systemd, hidepid, hugepages, backup |
 | [operations/troubleshooting.md](operations/troubleshooting.md) | Gejala → penyebab → cara cek |
 | [runbooks/deploy.md](runbooks/deploy.md) | Deploy biner ke fleet |
+| [runbooks/fresh-vps.md](runbooks/fresh-vps.md) | VPS baru: clone → build → staging → `install.sh` → verifikasi |
 | [runbooks/coin-switch.md](runbooks/coin-switch.md) | Pindah XCB ↔ BLOZ |
 | [runbooks/rollback.md](runbooks/rollback.md) | Rollback biner dan config |
 | [runbooks/incident-found-zero.md](runbooks/incident-found-zero.md) | Miner jalan tapi 0 share |
