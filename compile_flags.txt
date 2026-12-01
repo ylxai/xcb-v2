@@ -1,0 +1,5 @@
+# Flag untuk clangd/LSP. Sumber kebenaran build tetap CMakeLists.txt.
+-std=c++17
+-Isrc
+-Iexternal/RandomY/src
+-Iexternal/FTXUI/include
