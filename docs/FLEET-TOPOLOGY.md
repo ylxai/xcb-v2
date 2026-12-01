@@ -1,9 +1,10 @@
 # Topologi Build & Fleet
 
 Dokumen ini menjelaskan dua titik masuk ke infrastruktur miner dan host apa saja
-yang ada di baliknya. Alamat IP, wallet, dan key **tidak** ditulis di sini —
-repo ini publik. Alamat host ada di `~/.config/xcb/fleet.hosts` pada masing-masing
-host; key ada di `~/.ssh/`.
+di baliknya. Alamat IP, wallet, dan key **tidak** ditulis di sini — repo ini
+publik. Alamat host ada di `~/.config/xcb/fleet.hosts` (per gateway) dan
+`~/.config/xcb/switch.hosts` (inventory 11 host untuk coin switch); key ada di
+`~/.ssh/`.
 
 ---
 
@@ -12,99 +13,82 @@ host; key ada di `~/.ssh/`.
 1. **Jangan build atau test di mesin lokal.** Semua build, `ctest`, dan
    `shellcheck` dijalankan di `fl`. Mesin lokal hanya untuk membaca file,
    `git`, dan menyunting kode.
-2. **Jangan jalankan dua miner di satu host.** HR akan terbagi. Setiap host
-   harus punya tepat satu proses `xcb` di bawah `syscached.service`.
-3. **Deploy fleet dijalankan dari `security-learning`**, bukan dari `fl`.
-   `fl` hanya bisa men-deploy dirinya sendiri.
+2. **Jangan jalankan dua miner di satu host.** Setiap host harus punya tepat
+   satu proses `sysd` di bawah unit systemd.
+3. **Deploy dijalankan per subtree gateway**, bukan satu run untuk semua host:
+   satu run di `fl` (fl + ai-workers) dan satu run di `security-learning`
+   (security-learning + agents).
+4. **Jangan jalankan skrip fleet dengan `sudo`.** Hop SSH harus memakai key
+   user biasa; file root dibaca lewat `sudo -n` di dalam skrip.
 
 ---
 
-## `fl` — host build + worker
-
-`fl` adalah satu VM yang merangkap dua peran:
+## `fl` — host build + worker + gateway
 
 | Peran | Keterangan |
 |---|---|
-| Host build | sumber di `~/xcb-build`, build dir `~/xcb-build/build` |
+| Host build | sumber di `~/xcb-harden` (build inkremental), clone deploy di `~/xcb-deploy` |
 | Worker | menjalankan `syscached.service` seperti host lain |
+| Gateway | satu-satunya pintu ke `ai-workers-1..4` |
 
-Build dan test:
+```bash
+# dari lokal
+ssh fl
+# dari fl ke worker
+ssh -o BatchMode=yes ubuntu@<alamat-ai-worker> '<perintah>'
+```
+
+Build:
 
 ```bash
 rsync -a --delete --exclude='.git' --exclude='/build' --exclude='/build-*' \
-    <repo-lokal>/ ubuntu@<fl>:/home/ubuntu/xcb-build/
-
-ssh ubuntu@<fl> 'cd ~/xcb-build && cmake --build build --parallel 4'
-ssh ubuntu@<fl> 'cd ~/xcb-build/build && ctest --output-on-failure'
-ssh ubuntu@<fl> '~/xcb-build/build/xcb --selftest'
+    <repo-lokal>/ ubuntu@<fl>:/home/ubuntu/xcb-harden/
+ssh ubuntu@<fl> 'cd ~/xcb-harden && cmake --build build --parallel 4'
+ssh ubuntu@<fl> 'cd ~/xcb-harden/build && ctest --output-on-failure'
 ```
 
-Catatan:
-
-- `--exclude` wajib: `--delete` tanpa itu akan menghapus `build/` di sana.
-- SHA di `xcb --version` di-bake saat **configure**, jadi build inkremental
-  tetap melaporkan SHA lama. Jangan pakai string itu untuk memastikan revisi;
-  bandingkan tanggal file atau artefak.
-- Build memakai 4 core dan bersaing dengan miner yang sedang jalan. HR akan
-  turun sementara selama build; itu wajar, bukan regresi.
-
-Deploy dari `fl` hanya untuk dirinya sendiri:
+Deploy subtree fl:
 
 ```bash
-cd ~/xcb-build/ops/fleet
-./deploy.sh --from <dir-artefak> --only fl --expect <commit>
+cd ~/xcb-deploy/ops/fleet
+./deploy.sh --from <dir-artefak> --only fl --dry-run
+./deploy.sh --from <dir-artefak>
 ```
 
-`fl` **tidak bisa** men-deploy worker lain: key-nya tidak diotorisasi di sana
-(`Permission denied (publickey)`), dan `~/.config/xcb/fleet.hosts` di `fl` masih
-menunjuk `ai-workers-1..4` yang sudah tidak ada.
+`deploy.sh` membaca `~/.config/xcb/fleet.hosts` di host tempat ia dijalankan.
 
 ---
 
 ## `security-learning` — jump host + worker
 
-`security-learning` adalah VM kedua yang juga merangkap dua peran:
-
 | Peran | Keterangan |
 |---|---|
-| Jump host | satu-satunya pintu masuk ke empat worker `agents-*` |
+| Jump host | satu-satunya pintu masuk ke `agents-1..4` |
 | Worker | menjalankan `syscached.service` seperti host lain |
-
-Akses berlapis:
 
 ```bash
 # dari lokal: key ecdsa hanya berlaku untuk jump host
-ssh -i ~/.ssh/id_ecdsa ubuntu@<security-learning>
-
+ssh security-learning
 # dari jump host: key rsa milik host itu menjangkau worker
-ssh -i ~/.ssh/id_rsa ubuntu@<worker>
+ssh -o BatchMode=yes ubuntu@<alamat-agent> '<perintah>'
 ```
 
-Host yang ada di baliknya:
-
-| Worker | Peran |
-|---|---|
-| `agents-1` | worker |
-| `agents-2` | worker |
-| `agents-3` | worker |
-| `agents-4` | worker |
-
-Contoh perintah menyeluruh dari jump host:
+Deploy subtree security-learning:
 
 ```bash
-for h in <agents-1> <agents-2> <agents-3> <agents-4>; do
-    ssh -i ~/.ssh/id_rsa ubuntu@"$h" 'systemctl is-active syscached'
-done
+cd ~/xcb-deploy/ops/fleet
+./deploy.sh --from <dir-artefak> --dry-run
+./deploy.sh --from <dir-artefak>
 ```
 
-Deploy fleet dijalankan dari sini:
+---
 
-```bash
-scp -i ~/.ssh/id_ecdsa -r <dir-artefak> ubuntu@<security-learning>:~/
-ssh -i ~/.ssh/id_ecdsa ubuntu@<security-learning>
-# tulis ulang ~/.config/xcb/fleet.hosts untuk enam host, lalu:
-cd ~/xcb-build/ops/fleet && ./deploy.sh --from ~/artefak --expect <commit>
-```
+## `micro` — host di luar kedua gateway
+
+`micro` bukan bagian dari subtree mana pun dan tidak dijangkau lewat gateway.
+Host ini Ubuntu 24.04, dikelola manual oleh operator (akun `eouser`), dan ikut
+dalam inventory coin switch sebagai host ke-11. Jangan masukkan `micro` ke
+`fleet.hosts` gateway.
 
 ---
 
@@ -112,16 +96,26 @@ cd ~/xcb-build/ops/fleet && ./deploy.sh --from ~/artefak --expect <commit>
 
 ```
 lokal
- ├── id_rsa    → fl                  (build + worker fl)
- └── id_ecdsa  → security-learning   (jump host + worker)
-                     └── id_rsa (milik host itu)
-                          ├── agents-1
-                          ├── agents-2
-                          ├── agents-3
-                          └── agents-4
+ ├── id_rsa    → fl ──────────────── ai-workers-1..4
+ └── id_ecdsa  → security-learning ─ agents-1..4
+
+lokal ─────────→ micro (eouser@, manual)
 ```
 
-Total enam worker: `fl`, `security-learning`, `agents-1..4`.
+Total 10 host fleet (fl + 4 ai-workers + security-learning + 4 agents) plus
+`micro` = 11 host dalam inventory switch.
+
+---
+
+## Status terpasang (2026-12-01)
+
+- Biner: `/usr/local/sbin/sysd` (0750), `libsyscache.so` (0640) di sampingnya.
+- Unit: legacy `syscached.service` di semua host. `syscached@a/b` +
+  `sysd-profile.sh` sudah di `main` tetapi belum dipasang.
+- Config: `/etc/sysd/miner.env` (0600). Fleet saat ini `ALGO=bloz`,
+  `POOL=eu.rplant.xyz:7170`.
+- Tooling hanya ada di dua gateway: `~/xcb-deploy` (clone) dan
+  `~/xcb-status.sh` (status XCB). Worker dan `micro` tidak memegang tooling.
 
 ---
 
@@ -130,6 +124,8 @@ Total enam worker: `fl`, `security-learning`, `agents-1..4`.
 | Anggapan | Kenyataan |
 |---|---|
 | `fl` dan `security-learning` satu mesin dengan dua IP | Dua VM berbeda; machine-id, MAC, dan SSH host key semuanya beda |
-| Deploy bisa dijalankan dari `fl` ke semua host | Hanya `--only fl` yang jalan; sisanya ditolak publickey |
-| Build di lokal lebih cepat | Host build yang benar adalah `fl`; lokal tidak dipakai untuk build/test |
-| Miner boleh dijalankan manual untuk uji | Hanya lewat `syscached.service`, satu proses per host |
+| Satu deploy bisa menjangkau semua host | Tiap gateway hanya menjangkau subtree-nya; jalankan dua kali |
+| `fl` bisa men-deploy worker agents | Tidak; key fl tidak diotorisasi di sana |
+| Worker bisa dihubungi langsung dari lokal | Hanya lewat gateway (nested ssh) |
+| `micro` ada di `fleet.hosts` | Tidak; ia hanya ada di inventory switch |
+| Miner boleh dijalankan manual untuk uji | Hanya lewat unit systemd, satu proses per host |

@@ -40,12 +40,10 @@ Dokumen lengkap: [`docs/review/`](../../review/README.md).
 - **Investigasi job-race `agents-2`** (2026-11-22): HR stabil, job masuk,
   `found 0` selama 11 menit; restart memulihkan. Diparkir sebagai pekerjaan
   terpisah; lihat [runbook](../runbooks/incident-found-zero.md).
-- **Dokumen yang masih perlu dikoreksi** (belum diubah):
-  - `docs/HANDOFF.md` masih status 2026-11-06, 6 host, `main` `870433f`.
-  - `docs/FLEET-TOPOLOGY.md` masih 6 worker dan menyebut `ai-workers` tidak
-    ada.
-  - `ops/fleet/README.md` masih berjudul "fleet xcb CONN" dan menyebut
-    worker semua 22.04.
+- **Dokumen yang perlu dikoreksi:** tidak ada yang tersisa per 2026-12-01.
+  `docs/HANDOFF.md` dan `docs/FLEET-TOPOLOGY.md` disegarkan pada PR dokumentasi
+  yang sama (basis `fbd083f`), dan `ops/fleet/README.md` sudah diperbarui oleh
+  PR #39–#41.
 
 ## Pelajaran yang sudah dikunci di kode
 
