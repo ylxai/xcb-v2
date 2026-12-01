@@ -57,7 +57,6 @@ memakai binary hasil build host 24.04 untuk worker 22.04 — lihat
 | `external/` | submodule RandomY/FTXUI + RandomX V2 vendored |
 | `labs/` | lab studi keamanan (rootkit, hook, packer) — bukan bagian runtime |
 | `ops/fleet/` | deploy, rollback, monitoring fleet |
-| `ops/instabox/` | kontrol sandbox instabox |
 | `ops/systemd/` | unit systemd + contoh environment |
 | `docs/` | handoff repo & screenshot dashboard |
 

@@ -7,7 +7,6 @@ masih terbuka. Ini bukan pengganti `README.md`; baca juga:
 - [`CONTRIBUTING.md`](../CONTRIBUTING.md) — alur branch/PR dan gaya commit.
 - [`ops/fleet/README.md`](../ops/fleet/README.md) — deploy, rollback, monitoring.
 - [`ops/systemd/README.md`](../ops/systemd/README.md) — unit systemd + environment.
-- [`ops/instabox/README.md`](../ops/instabox/README.md) — deployment sandbox.
 - [`docs/FLEET-TOPOLOGY.md`](FLEET-TOPOLOGY.md) — peran `fl` dan `security-learning`,
   host di baliknya, dan aturan build di `fl` (bukan lokal).
 
@@ -181,16 +180,6 @@ Job CI yang harus hijau:
   proses root. `apply.sh` memasang unit + config + hidepid sebagai satu paket.
 - `EnvironmentFile` sengaja tanpa prefix `-`: file hilang = service gagal start,
   bukan diam-diam memakai default.
-
-### Instabox
-
-- `ops/instabox/sandbox-deploy.sh` memakai unit dasar yang sama dengan
-  `ops/systemd/syscached.service` + drop-in
-  `syscached.service.d/10-instabox.conf` untuk `LD_PRELOAD` dan hugepages.
-- Jangan menjalankan deploy instabox di host yang juga dikelola `ops/fleet`;
-  drop-in akan mengubah environment service fleet. Hapus drop-in sebelum
-  memakai deploy fleet biasa.
-- `WALLET` wajib di-set; tidak ada default.
 
 ### Monitoring
 

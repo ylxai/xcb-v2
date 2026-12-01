@@ -425,7 +425,6 @@ xcb/
 ├── .opencode/plugins/       # Plugin Entire untuk OpenCode
 ├── ops/
 │   ├── fleet/               # deploy, rollback, monitoring fleet
-│   ├── instabox/            # kontrol sandbox instabox
 │   └── systemd/             # unit systemd + contoh environment
 ├── labs/                    # Lab studi keamanan (rootkit, hook, packer)
 ├── docs/
