@@ -135,6 +135,24 @@ parse_host_entry() {
     return 0
 }
 
+# journalctl --grep keluar 1 saat belum ada baris yang cocok (mis. host baru
+# start dan belum mencetak stats). Itu bukan error izin: pisahkan lewat stderr,
+# sama seperti query hitungan error. Hasil dibaca dari $journal_out.
+journal_query() {
+    journal_out=
+    q_err=$(mktemp "${TMPDIR:-/tmp}/xcb-status-q.XXXXXX") || return 1
+    journal_out=$(sudo -n journalctl -u syscached --since "$start" --no-pager \
+        --output=cat --grep="$1" -n 1 2> "$q_err")
+    q_status=$?
+    if [ "$q_status" -ne 0 ] &&
+        { [ "$q_status" -ne 1 ] || [ -s "$q_err" ]; }; then
+        rm -f "$q_err"
+        return 1
+    fi
+    rm -f "$q_err"
+    return 0
+}
+
 # Cetak satu baris tabel untuk host tempat fungsi ini jalan.
 probe_host() {
     lbl=$1
@@ -175,18 +193,18 @@ probe_host() {
         rm -f "$err_file"
         rm -f "$journal_error"
 
-        stats_line=$(sudo -n journalctl -u syscached --since "$start" --no-pager \
-            --output=cat --grep='\[stats\] HR' -n 1 2>/dev/null) || {
+        journal_query '\[stats\] HR' || {
             printf '%-18s %-8s %-7s %s\n' "$lbl" "${state:-unknown}" "${pid:-0}" \
                 "tidak bisa baca journal (jalankan dengan sudo)"
             return 0
         }
-        job_line=$(sudo -n journalctl -u syscached --since "$start" --no-pager \
-            --output=cat --grep='New job' -n 1 2>/dev/null) || {
+        stats_line=$journal_out
+        journal_query 'New job' || {
             printf '%-18s %-8s %-7s %s\n' "$lbl" "${state:-unknown}" "${pid:-0}" \
                 "tidak bisa baca journal (jalankan dengan sudo)"
             return 0
         }
+        job_line=$journal_out
         start_after=$(systemctl show -p ActiveEnterTimestamp --value syscached 2>/dev/null || true)
         [ "$start" = "$start_after" ] && break
     done

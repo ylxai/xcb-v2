@@ -73,6 +73,7 @@ EOF
 cat > "$tmp/bin/journalctl" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >> "$MOCK_JOURNAL_LOG"
+[ "${MOCK_JOURNAL_EMPTY:-0}" -eq 0 ] || exit 1
 case "$*" in
     *'Auth error|reconnecting in|submit pool gagal'*)
         [ "${MOCK_JOURNAL_NO_ERRORS:-0}" -eq 0 ] || exit 1
@@ -136,6 +137,12 @@ assert_not_contains "$output" 'reconnecting in 2s'
 
 output=$(MOCK_JOURNAL_NO_ERRORS=1 XCBLBL=clean-host sh "$script" 2>&1)
 assert_contains "$output" 'clean-host[[:space:]]+active[[:space:]]+123[[:space:]]+2[[:space:]]+0[[:space:]]+1.89kH/s[[:space:]]+4.04M[[:space:]]+abc123[[:space:]]+0'
+
+# Host baru start: journalctl --grep tidak menemukan apa pun (exit 1). Itu
+# bukan error izin dan tidak boleh dilaporkan sebagai "tidak bisa baca journal".
+output=$(MOCK_JOURNAL_EMPTY=1 XCBLBL=starting-host sh "$script" 2>&1)
+assert_contains "$output" 'starting-host[[:space:]]+active[[:space:]]+123[[:space:]]+belum ada baris stats'
+assert_not_contains "$output" 'tidak bisa baca journal'
 
 : > "$MOCK_SYSTEMCTL_CALLS"
 : > "$MOCK_JOURNAL_LOG"
