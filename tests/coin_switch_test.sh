@@ -30,6 +30,10 @@ export XCB_BIN="$tmp/bin/sysd"
 
 cat > "$tmp/bin/sysd" <<'EOF'
 #!/bin/sh
+if [ "${MOCK_BIN_SIGNAL:-0}" = 1 ]; then
+    kill -TERM "$PPID"
+    exit 0
+fi
 printf '%s\n' 'xcb 1.0.0 (randomy, conn, bloz, zcd; test)'
 EOF
 
@@ -73,7 +77,15 @@ case $1 in
     show) printf '%s\n' "$pid" ;;
     stop)
         [ "${MOCK_STOP_FAIL:-0}" = 0 ] || exit 1
-        printf 'inactive 0\n' > "$MOCK_SVC_STATE" ;;
+        if [ "${MOCK_STOP_SIGNAL:-0}" = 1 ]; then
+            # Sinyal tiba saat systemctl stop berjalan: unit sudah berhenti,
+            # lalu skrip menerima TERM.
+            printf 'inactive 0\n' > "$MOCK_SVC_STATE"
+            kill -TERM "$PPID"
+            exit 0
+        fi
+        printf 'inactive 0\n' > "$MOCK_SVC_STATE"
+        [ "${MOCK_STOP_NONZERO:-0}" = 0 ] || exit 1 ;;
     start)
         [ "${MOCK_START_FAIL:-0}" = 0 ] || exit 1
         if [ "${MOCK_START_FAIL_ONCE:-0}" = 1 ] && [ ! -e "$MOCK_SVC_STATE.once" ]; then
@@ -671,6 +683,93 @@ cmp -s "$XCB_MINER_ENV" "$tmp/live-before-sig" ||
     fail 'interrupted rollback left the wrong config'
 [ "$(cut -d' ' -f1 "$MOCK_SVC_STATE")" = active ] ||
     fail 'interrupted rollback did not restore the service'
+
+# Sinyal saat systemctl stop sedang berjalan (switch): unit sudah berhenti,
+# jadi trap harus memulihkan snapshot dan menyalakan miner lagi.
+printf 'ALGO=randomy\nPOOL=old:1\nWALLET=oldwallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_MINER_ENV"
+cp "$XCB_MINER_ENV" "$tmp/miner.env.before-stop-signal"
+printf 'active 4242\n' > "$MOCK_SVC_STATE"
+set +e
+out=$(MOCK_STOP_SIGNAL=1 XCB_SWITCH_REMOTE=1 sh "$script" switch bloz eu.rplant.xyz:7170 \
+    bzaddress SIGSTOPSW 2 2>&1)
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'interrupted switch during stop returned success'
+assert_contains "$out" 'INTERRUPTED: memulihkan snapshot SIGSTOPSW'
+cmp -s "$XCB_MINER_ENV" "$tmp/miner.env.before-stop-signal" ||
+    fail 'interrupted switch during stop left the wrong config'
+[ "$(cut -d' ' -f1 "$MOCK_SVC_STATE")" = active ] ||
+    fail 'interrupted switch during stop did not restart the miner'
+
+# Sinyal saat stop pada rollback: config pra-rollback dipasang kembali dan
+# service dinyalakan lagi, bukan ditinggal mati.
+mkdir -p "$XCB_SWITCH_ROOT-ROLLSTOPSIG"
+printf 'ALGO=randomy\nPOOL=old:1\nWALLET=oldwallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_SWITCH_ROOT-ROLLSTOPSIG/miner.env"
+printf 'active\n' > "$XCB_SWITCH_ROOT-ROLLSTOPSIG/service.state"
+printf 'ALGO=bloz\nPOOL=live:9\nWALLET=livewallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_MINER_ENV"
+cp "$XCB_MINER_ENV" "$tmp/live-before-rollstop"
+printf 'active 4242\n' > "$MOCK_SVC_STATE"
+set +e
+out=$(MOCK_STOP_SIGNAL=1 XCB_SWITCH_REMOTE=1 sh "$script" rollback ROLLSTOPSIG 2>&1)
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'interrupted rollback during stop returned success'
+assert_contains "$out" 'INTERRUPTED: memulihkan config pra-rollback'
+cmp -s "$XCB_MINER_ENV" "$tmp/live-before-rollstop" ||
+    fail 'interrupted rollback during stop left the wrong config'
+[ "$(cut -d' ' -f1 "$MOCK_SVC_STATE")" = active ] ||
+    fail 'interrupted rollback during stop did not restart the miner'
+
+# Stop mengembalikan nonzero padahal unit sudah berhenti: pemulihan tidak
+# boleh gagal hanya karena status exit systemctl.
+printf 'ALGO=randomy\nPOOL=old:1\nWALLET=oldwallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_MINER_ENV"
+cp "$XCB_MINER_ENV" "$tmp/miner.env.before-stop-nonzero"
+printf 'active 4242\n' > "$MOCK_SVC_STATE"
+set +e
+out=$(MOCK_STOP_NONZERO=1 MOCK_JOURNAL_READY=0 XCB_SWITCH_REMOTE=1 sh "$script" switch bloz \
+    eu.rplant.xyz:7170 bzaddress STOPNONZERO 1 2>&1)
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'stop-nonzero readiness failure returned success'
+assert_contains "$out" 'RECOVERY_OK'
+cmp -s "$XCB_MINER_ENV" "$tmp/miner.env.before-stop-nonzero" ||
+    fail 'stop-nonzero recovery did not restore the config'
+[ "$(cut -d' ' -f1 "$MOCK_SVC_STATE")" = active ] ||
+    fail 'stop-nonzero recovery did not restart the miner'
+
+# Stop "berhasil" tetapi masih ada proses miner: handler rollback tidak boleh
+# memasang config atau menyalakan service kedua.
+mkdir -p "$XCB_SWITCH_ROOT-ROLLORPHAN"
+printf 'ALGO=randomy\nPOOL=old:1\nWALLET=oldwallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_SWITCH_ROOT-ROLLORPHAN/miner.env"
+printf 'active\n' > "$XCB_SWITCH_ROOT-ROLLORPHAN/service.state"
+printf 'ALGO=bloz\nPOOL=live:9\nWALLET=livewallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_MINER_ENV"
+cp "$XCB_MINER_ENV" "$tmp/live-before-rollorphan"
+printf 'active 4242\n' > "$MOCK_SVC_STATE"
+: > "$MOCK_SVC_CALLS"
+set +e
+out=$(MOCK_STOP_SIGNAL=1 MOCK_EXTRA_PROC=1 XCB_SWITCH_REMOTE=1 sh "$script" rollback ROLLORPHAN 2>&1)
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'orphan rollback returned success'
+assert_contains "$out" 'miner masih hidup'
+cmp -s "$XCB_MINER_ENV" "$tmp/live-before-rollorphan" ||
+    fail 'orphan rollback changed the config'
+if grep -qx start "$MOCK_SVC_CALLS"; then
+    fail 'orphan rollback started a second miner'
+fi
+
+# Variabel lingkungan tmp/pre tidak boleh dipakai trap untuk menghapus file.
+sentinel="$tmp/inherited-tmp"
+: > "$sentinel"
+printf 'ALGO=randomy\nPOOL=old:1\nWALLET=oldwallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_MINER_ENV"
+printf 'active 4242\n' > "$MOCK_SVC_STATE"
+set +e
+out=$(tmp="$sentinel" MOCK_BIN_SIGNAL=1 XCB_SWITCH_REMOTE=1 sh "$script" switch bloz \
+    eu.rplant.xyz:7170 bzaddress INHERITED 2 2>&1)
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail 'inherited-tmp switch returned success'
+[ -f "$sentinel" ] || fail 'signal trap deleted a file from the inherited tmp variable'
 
 printf 'ALGO=bloz\nPOOL=live:9\nWALLET=livewallet\nWORKER=fl\nTHREADS=4\n' > "$XCB_MINER_ENV"
 cp "$XCB_MINER_ENV" "$tmp/live-before-stopfail"
