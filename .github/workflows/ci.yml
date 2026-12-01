@@ -34,6 +34,9 @@ jobs:
         # perbaikannya hilang tiap upgrade, jadi dikecualikan dari gate.
         run: git ls-files -z '*.sh' ':(exclude).specify/*' | xargs -0 -r shellcheck -S style
 
+      - name: Test xcb-status
+        run: sh tests/xcb_status_test.sh
+
       - name: Test coin switch
         run: sh tests/coin_switch_test.sh
 
