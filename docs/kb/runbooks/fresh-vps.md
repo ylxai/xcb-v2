@@ -169,9 +169,9 @@ sh ~/xcb-v2/ops/fleet/coin-switch.sh verify-bloz \
 ```
 
 `pool-workers.sh` untuk XCB (butuh `curl` + `jq`); `-r de` adalah region API
-yang dipakai fleet. `verify-bloz` butuh inventory `--workers` satu baris per
-host (`WORKER|SSH_DESTINATION[|VIA]`, lihat `--help`). Counter `A` lokal bukan
-bukti kredit.
+yang dipakai fleet. `verify-bloz` butuh `--workers <FILE>` berisi satu **nama
+worker** per baris — bukan inventory SSH; format `WORKER|SSH_DESTINATION[|VIA]`
+hanya untuk `switch`/rollback. Counter `A` lokal bukan bukti kredit.
 
 ## Kalau `sysctl --system` gagal
 
@@ -201,7 +201,7 @@ Tentukan dulu apakah instalasi selesai:
 ```sh
 systemctl is-active syscached
 ls -l /usr/local/sbin/sysd /etc/sysd/miner.env
-sha256sum /usr/local/sbin/sysd ~/stage/xcb     # harus sama
+sudo sha256sum /usr/local/sbin/sysd ~/stage/xcb   # harus sama
 systemctl show -p ExecMainStartTimestamp --value syscached
 sysctl vm.nr_hugepages vm.max_map_count
 systemd-detect-virt
