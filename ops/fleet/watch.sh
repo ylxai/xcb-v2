@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# watch.sh — cek kesehatan fleet xcb CONN, kirim alert saat ada masalah.
+# watch.sh — cek kesehatan fleet miner (XCB/BLOZ), kirim alert saat ada masalah.
 #
 #   ./watch.sh                 # sekali jalan (cocok untuk cron */5)
 #   ./watch.sh --dry-run       # tampilkan alert tanpa mengirim
@@ -36,7 +36,7 @@ TEST_ALERT=0
 
 usage() {
     cat <<'EOF'
-watch.sh — kesehatan fleet xcb CONN.
+watch.sh — kesehatan fleet miner.
 
 Opsi:
   --hosts FILE    daftar host (default: ~/.config/xcb/fleet.hosts)
@@ -126,11 +126,23 @@ resolve_hosts() {
 
 # shellcheck disable=SC2016  # PROBE sengaja single-quote: diekspansi di host remote
 PROBE='
-svc=$(systemctl is-active syscached 2>&1)
+unit=syscached
+svc=$(systemctl is-active "$unit" 2>&1)
+# Unit instance (syscached@a/b) tidak terlihat oleh is-active syscached.
+for i in a b; do
+    if [ "$svc" != active ]; then
+        s=$(systemctl is-active "syscached@$i" 2>&1)
+        if [ "$s" = active ]; then
+            unit="syscached@$i"
+            svc=$s
+        fi
+    fi
+done
 hp_free=$(awk "/HugePages_Free/{print \$2}" /proc/meminfo)
-j4=$(sudo -n journalctl -u syscached --since "-4 min" --no-pager 2>/dev/null)
-j15=$(sudo -n journalctl -u syscached --since "-15 min" --no-pager 2>/dev/null)
-hr=$(printf "%s\n" "$j4" | grep -oE "HR [0-9]+ H/s \| A [0-9]+ R [0-9]+" | tail -1)
+j4=$(sudo -n journalctl -u "$unit" --since "-4 min" --no-pager 2>/dev/null)
+j15=$(sudo -n journalctl -u "$unit" --since "-15 min" --no-pager 2>/dev/null)
+# XCB: "HR N H/s | A n R n"; BLOZ: "HR N H/s | found n".
+hr=$(printf "%s\n" "$j4" | grep -oE "HR [0-9]+ H/s( \| A [0-9]+ R [0-9]+| \| found [0-9]+)" | tail -1)
 reconn=$(printf "%s\n" "$j15" | grep -cE "Koneksi pool terputus|pool login gagal")
 tlsfail=$(printf "%s\n" "$j15" | grep -c "TLS verifikasi gagal")
 regular=$(printf "%s\n" "$j15" | grep -c "regular pages")
