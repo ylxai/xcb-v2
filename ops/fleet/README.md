@@ -43,7 +43,26 @@ host lain tidak disentuh.
 
 Host pertama adalah canary. Setelah canary OK, sisanya jalan berurutan.
 
-Rollback manual:
+## Switch XCB/RandomY ↔ BLOZ
+
+`coin-switch.sh` mengubah konfigurasi `/etc/sysd/miner.env` pada binary yang sudah mendukung kedua backend; ini terpisah dari `deploy.sh`, yang mengubah binary/library. Switcher menghentikan `syscached` hanya pada host yang sedang dipindah, menyimpan snapshot config + state service di `/root/xcb-switch-<stamp>`, mengganti config secara atomik, lalu start dan menunggu login pool serta `Dataset siap`. Host lain tetap mining selama canary diuji—tidak perlu menghentikan seluruh fleet sekaligus.
+
+Siapkan inventory privat, satu worker per baris dalam format `worker|ssh-destination`, berisi tepat 11 host yang dimaksud (10 fleet + `micro`). Nilai destination harus dapat dicapai dari mesin operator via SSH; konfigurasi `ProxyJump` dapat dipakai untuk jaringan gateway yang terpisah. Jangan memasukkan `replicas` atau `blx2`.
+
+```sh
+sh ops/fleet/coin-switch.sh switch --algo bloz --pool eu.rplant.xyz:7170 \
+  --wallet <WALLET_BLOZ> --hosts ~/.config/xcb/switch.hosts --canary fl --dry-run
+sh ops/fleet/coin-switch.sh switch --algo bloz --pool eu.rplant.xyz:7170 \
+  --wallet <WALLET_BLOZ> --hosts ~/.config/xcb/switch.hosts --canary fl
+# Periksa pool BLOZ setelah share canary muncul; lanjutkan dengan mengetik CONTINUE.
+sh ops/fleet/coin-switch.sh verify-bloz --wallet <WALLET_BLOZ> \
+  --workers ~/.config/xcb/bloz-workers --max-age 1800 --sample-interval 60
+sh ops/fleet/coin-switch.sh rollback --hosts ~/.config/xcb/switch.hosts --stamp <STAMP>
+```
+
+Ganti semua parameter wallet/pool dengan nilai yang telah dikonfirmasi; skrip tidak memakai nilai historis otomatis. Untuk RandomY, berikan pool XCB yang dipilih secara eksplisit. Switch melakukan preflight ke seluruh inventory sebelum perubahan, menguji canary dulu, meminta `CONTINUE`, lalu melanjutkan secara serial dan berhenti pada kegagalan pertama. Rollback memakai snapshot konfigurasi sendiri, bukan `deploy.sh --rollback`. Verifikator BLOZ menggunakan `walletEx` dan `miners[].last_share`; counter `accepted/rejected` API bukan syarat tunggal kredit pool. Jalankan sebagai user SSH biasa, bukan `sudo sh`.
+
+## Rollback manual:
 
 ```bash
 ./deploy.sh --rollback              # backup terbaru di tiap host
