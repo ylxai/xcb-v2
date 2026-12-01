@@ -29,10 +29,16 @@ pertama tetap `sg` walaupun `-o de…` diberikan. Jalankan dari direktori tanpa
 ```sh
 uname -m                                              # x86_64
 nproc                                                 # jumlah thread
-free -g                                               # ~7 GB untuk full mode
+free -m                                               # lihat catatan memori
 grep -o -m1 -E 'aes|avx2' /proc/cpuinfo | sort -u     # aes + avx2
 systemd-detect-virt                                   # kvm/none = bisa systemd
 ```
+
+**Memori (randomy).** Full mode butuh ~776 MB usable (dataset 264 MB + cache
+256 MB + overhead 256 MB); light mode ~256 MB. `install.sh` selalu meminta
+1200 hugepage (= 2,4 GB) untuk semua algo, jadi host di bawah 4 GB sebaiknya
+dipasang dengan `--no-hugepages` — miner tetap jalan di page 4K, 20–30% lebih
+lambat.
 
 Catat `hostname` — itu nama worker default bila `--worker` tidak diberikan.
 
@@ -40,7 +46,7 @@ Catat `hostname` — itu nama worker default bila `--worker` tidak diberikan.
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y build-essential cmake git libssl-dev
+sudo apt-get install -y build-essential cmake git libssl-dev curl jq
 git clone --recurse-submodules https://github.com/ylxai/xcb-v2.git
 cd xcb-v2
 ```
@@ -123,19 +129,27 @@ systemctl is-active syscached
 systemctl is-enabled syscached
 systemctl show -p MainPID -p NRestarts --value syscached
 sudo journalctl -u syscached -n 40 --no-pager
+grep ' /proc ' /proc/mounts | grep -q 'hidepid=2' \
+  && echo 'hidepid=2 aktif' \
+  || echo 'PERINGATAN: hidepid tidak aktif — proses terlihat user lain; mining tetap jalan'
 ```
 
-Urutan baris yang sehat:
+Urutan baris yang sehat untuk `--algo randomy`:
 
 ```text
 [selfdefense] aktif (anti-debug: dumpable=0, core=0)
-[sysd] login pool OK (<pool>) worker <wallet>.<nama>
-[sysd] Dataset siap (FAST, hugepages)
-[stats] HR … | A … R … W … | diff … | <pool> | job …
+[sysd] Connected to <pool>
+[sysd] Authorized as <wallet>.<nama>
+[sysd] flags: JIT=1 FULL_MEM=1 HARD_AES=1 LARGE_PAGES=1
+[sysd] Dataset siap dalam 9.9s
+[stats] HR … (avg …) | A … R … W … | diff … | <pool> | job …
 ```
 
-`Dataset siap` tanpa `(FAST, hugepages)` = jatuh ke page 4K: jalan, tapi 20–30%
-lebih lambat. Cek `grep HugePages /proc/meminfo`.
+Di randomy, `Dataset siap` **tidak** menyebut page mode — bentuk
+`Dataset siap (FAST, hugepages)` milik conn/bloz/zcd. Page mode randomy terlihat
+dari `LARGE_PAGES=1` di baris `flags:` dan tidak adanya peringatan
+`alloc failed with large pages`. `LARGE_PAGES=0` atau peringatan itu = jatuh ke
+page 4K: jalan, tapi 20–30% lebih lambat. Cek `grep HugePages /proc/meminfo`.
 
 Satu proses, satu socket:
 
@@ -145,9 +159,19 @@ sudo ss -tnp | grep ':8008'                         # 1 ESTAB ke pool
 sudo systemctl show -p MainPID --value syscached    # = PID pemilik socket
 ```
 
-Pool-side: nama worker muncul setelah share pertama valid. Untuk XCB pakai
-`ops/fleet/pool-workers.sh -w <WALLET> -r de`; untuk BLOZ pakai
-`coin-switch.sh verify-bloz`. Counter `A` lokal bukan bukti kredit.
+Pool-side: nama worker muncul setelah share pertama valid. Dari direktori mana
+pun:
+
+```sh
+sh ~/xcb-v2/ops/fleet/pool-workers.sh -w <WALLET> -r de
+sh ~/xcb-v2/ops/fleet/coin-switch.sh verify-bloz \
+  --wallet <WALLET> --workers <FILE>
+```
+
+`pool-workers.sh` untuk XCB (butuh `curl` + `jq`); `-r de` adalah region API
+yang dipakai fleet. `verify-bloz` butuh inventory `--workers` satu baris per
+host (`WORKER|SSH_DESTINATION[|VIA]`, lihat `--help`). Counter `A` lokal bukan
+bukti kredit.
 
 ## Kalau `sysctl --system` gagal
 
@@ -162,32 +186,44 @@ dan `vm.max_map_count`. `vm.mmap_min_addr` berasal dari file sysctl milik image;
 temukan dengan:
 
 ```sh
-grep -rl mmap_min_addr /etc/sysctl.d /run/sysctl.d /usr/lib/sysctl.d 2>/dev/null
+grep -rl mmap_min_addr /etc/sysctl.conf /etc/sysctl.d /run/sysctl.d \
+  /usr/local/lib/sysctl.d /usr/lib/sysctl.d /lib/sysctl.d 2>/dev/null
 ```
 
 `install.sh` memakai `set -eu` dan baris `sysctl --system` tidak diberi
 `|| true`, jadi exit non-zero menghentikan skrip **di titik itu** — sebelum
-backup, binary, `miner.env`, unit, dan `systemctl start`.
+backup, binary, unit, dan `systemctl start`. Pada instalasi baru `miner.env`
+juga belum ditulis; pada migrasi, salinan `/etc/xcb/miner.env` bisa sudah
+terbentuk karena langkah itu berjalan lebih dulu.
 
 Tentukan dulu apakah instalasi selesai:
 
 ```sh
 systemctl is-active syscached
 ls -l /usr/local/sbin/sysd /etc/sysd/miner.env
+sha256sum /usr/local/sbin/sysd ~/stage/xcb     # harus sama
+systemctl show -p ExecMainStartTimestamp --value syscached
 sysctl vm.nr_hugepages vm.max_map_count
 systemd-detect-virt
 ```
 
-- **`sysd` dan `miner.env` ada, service `active`** — pesan itu hanya noise dari
-  file image; tidak ada yang perlu diperbaiki. Pastikan saja
+- **Checksum sama, `sysd` dan `miner.env` ada, service `active`** — installer
+  selesai; pesan itu hanya noise dari file image. Pastikan saja
   `vm.nr_hugepages` = 1200.
-- **Tidak ada** — skrip berhenti di langkah sysctl. Ulangi dengan
-  `--no-hugepages`:
+- **Checksum beda, `sysd` tidak ada, atau service tidak aktif** — skrip
+  berhenti di langkah sysctl. Di host yang sedang upgrade, service lama tetap
+  `active` dan binary lama tetap ada; checksum di atas yang membedakannya.
+  Ulangi dengan `--no-hugepages --force`:
 
   ```sh
   sudo ./install.sh --algo randomy --pool de.catchthatrabbit.com:8008 \
-    --wallet <WALLET> --worker <NAMA> --threads 4 --no-hugepages
+    --wallet <WALLET> --worker <NAMA> --threads 4 --no-hugepages --force
   ```
+
+  `--force` perlu karena `miner.env` bisa sudah terbentuk sebelum kegagalan:
+  migrasi dari `/etc/xcb/miner.env` berjalan **sebelum** blok sysctl, dan
+  percobaan sebelumnya mungkin sudah menulisnya. Tanpa `--force`, penjaga
+  config keluar lebih dulu dan instalasi tidak pernah selesai.
 
 `--no-hugepages` hanya melewati blok sysctl installer; miner tetap mendeteksi
 hugepages sendiri saat runtime. File
@@ -204,7 +240,7 @@ VPS KVM.
 ## Jangan
 
 - Jangan menjalankan `install.sh` dari checkout; ia butuh staging 5 file.
-- Jangan memakai `--force` untuk "membersihkan" percobaan yang gagal — cek
-  dulu apakah `/etc/sysd/miner.env` memang sudah ada.
+- Jangan memakai `--force` untuk "membersihkan" percobaan acak — pakai hanya
+  saat `miner.env` memang sudah ada, termasuk retry setelah sysctl gagal.
 - Jangan menyalin wallet atau isi `miner.env` ke PR/issue.
 - Jangan menjalankan miner kedua di host yang sudah punya service; HR terbagi.

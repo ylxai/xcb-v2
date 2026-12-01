@@ -26,7 +26,7 @@ usage() {
 Pakai: sh pool-workers.sh [-w WALLET] [-r REGION] [-i DETIK]
 
   -w WALLET   alamat wallet (default: $WALLET atau /etc/sysd/miner.env)
-  -r REGION   region API pool: sg (default), eu, us
+  -r REGION   region API pool: sg (default), de, fi, am, id
   -i DETIK    ulangi tiap DETIK detik (0 = sekali, default)
   -h          tampilkan bantuan ini
 EOF
