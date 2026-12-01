@@ -1,6 +1,6 @@
 # XCB Knowledge Base
 
-> Status: current · Diperbarui: 2026-12-01 · Basis: `main` `00ae3f0`
+> Status: current · Diperbarui: 2026-12-01 · Basis: `main` `fbd083f`
 
 Knowledge base kanonik `xcb-v2`. Isinya arsitektur, operasi fleet, runbook,
 keputusan desain, dan istilah yang dipakai repo ini. Semua dokumen di
@@ -25,6 +25,7 @@ dan sempat basi. `docs/kb/` adalah satu tempat yang:
 | [architecture/backends.md](architecture/backends.md) | Protokol, bentuk job, aturan share per algo |
 | [architecture/runtime.md](architecture/runtime.md) | Thread, job, submitter, statistik, page mode |
 | [operations/fleet.md](operations/fleet.md) | Inventory, deploy, coin switch, monitoring, verifikasi pool |
+| [operations/agent-memory.md](operations/agent-memory.md) | Di mana memori agen disimpan dan aturan memakainya |
 | [operations/host-layout.md](operations/host-layout.md) | Path terpasang, unit systemd, hidepid, hugepages, backup |
 | [operations/troubleshooting.md](operations/troubleshooting.md) | Gejala → penyebab → cara cek |
 | [runbooks/deploy.md](runbooks/deploy.md) | Deploy biner ke fleet |
@@ -43,12 +44,14 @@ dan sempat basi. `docs/kb/` adalah satu tempat yang:
 
 Urutan yang disarankan sebelum mengubah kode:
 
+0. Baca `.agents/memory/MEMORY.md` kalau ada — keputusan dan fakta host dari
+   sesi sebelumnya ([operations/agent-memory.md](operations/agent-memory.md)).
 1. Baca [architecture/overview.md](architecture/overview.md) untuk peta modul.
 2. Baca [architecture/backends.md](architecture/backends.md) kalau menyentuh
    protokol, job, atau aturan share.
 3. Kalau menyentuh operasi, baca [operations/host-layout.md](operations/host-layout.md)
    dan runbook terkait.
-4. Cari simbol dengan Serena ([tools/serena.md](tools/serena.md)) sebelum
+4. Cari simbol dengan clangd (`compile_flags.txt` sudah ada di root) sebelum
    grep manual.
 5. Perbarui dokumen ini kalau perilaku berubah.
 
