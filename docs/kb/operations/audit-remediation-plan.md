@@ -62,7 +62,7 @@ Dua koreksi yang mudah salah dibaca:
 |---|---|---|
 | 1 | T5 + hapus deklarasi mati `sendFrame` | live path, PR sendiri, wajib jalan di `fl` lawan pool nyata |
 | 2 | T11 sanitasi di `lg::line` | live path, kecil |
-| 3 | T6 (atomic `m_id`) + T8 (abort/reset blok solo) | mekanis, unit-testable |
+| 3 | T6 (atomic `m_id`) + T8 (abort/reset blok solo) + T2 (tolak skema non-`http`) | satu area (`ConnRpc`/`ConnMiner`), unit-testable, tanpa pool |
 | 4 | T4 + T10 + T3 | kontrak config |
 | 5 | T1 port `m_outBuf`/`flushOutLocked` dari `BlozPool` | laten, port terbukti |
 | 6 | T12a `--print-mem` + `mine.sh` algo-aware | helper dev |
@@ -79,7 +79,7 @@ PR 8 diekstrak setelah PR 1–3 karena memindahkan kode dari
   menolaknya tidak merusak konfigurasi yang bekerja. Implementasi:
   `parseRpcUrl` header-only (meniru `src/HostPort.hpp`), `validate()` dipanggil
   dari `ConnMiner::start`, penjaga di awal `httpPost`, dan pesan error yang
-  menyebut solusinya.
+  menyebut solusinya. Mendarat di PR 3 (satu area dengan T6/T8).
 - **T3 — plumb, bukan hapus.** Field password di protokol stratum/ethproxy
   adalah tempat konvensional untuk opsi pool seperti difficulty tetap
   (`-p d=1000`), bukan cuma password. Di kode kita field itu dibuang
