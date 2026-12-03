@@ -1,6 +1,6 @@
 # XCB Knowledge Base
 
-> Status: current · Diperbarui: 2026-12-01 · Basis: `main` `fbd083f`
+> Status: current · Diperbarui: 2026-12-03 · Basis: `main` `dfb8536`
 
 Knowledge base kanonik `xcb-v2`. Isinya arsitektur, operasi fleet, runbook,
 keputusan desain, dan istilah yang dipakai repo ini. Semua dokumen di
@@ -28,6 +28,7 @@ dan sempat basi. `docs/kb/` adalah satu tempat yang:
 | [operations/agent-memory.md](operations/agent-memory.md) | Di mana memori agen disimpan dan aturan memakainya |
 | [operations/host-layout.md](operations/host-layout.md) | Path terpasang, unit systemd, hidepid, hugepages, backup |
 | [operations/troubleshooting.md](operations/troubleshooting.md) | Gejala → penyebab → cara cek |
+| [operations/audit-remediation-plan.md](operations/audit-remediation-plan.md) | Plan remediasi audit 2026-12-03 (T1–T13) |
 | [runbooks/deploy.md](runbooks/deploy.md) | Deploy biner ke fleet |
 | [runbooks/fresh-vps.md](runbooks/fresh-vps.md) | VPS baru: clone → build → staging → `install.sh` → verifikasi |
 | [runbooks/coin-switch.md](runbooks/coin-switch.md) | Pindah XCB ↔ BLOZ |
