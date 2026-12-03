@@ -212,7 +212,16 @@ bool StratumClient::sendLine(const std::string& line, std::string& err) {
         return false;
     }
     std::string payload = line + "\n";
-    return sendAll(fd, payload, err);
+    if (!sendAll(fd, payload, err)) {
+        // Baris setengah terkirim merusak stream newline-delimited; tutup arah
+        // baca/tulis supaya recv loop melihat EOF dan reconnect. Ditaruh di
+        // sini, bukan di pemanggil, karena submitHashrate mengabaikan nilai
+        // baliknya — tanpa ini koneksi rusak tetap terbuka dan request
+        // berikutnya menempel ke baris yang belum selesai.
+        ::shutdown(fd, SHUT_RDWR);
+        return false;
+    }
+    return true;
 }
 
 std::string StratumClient::recvLine(double timeoutSec) {
@@ -626,8 +635,8 @@ void StratumClient::submitHashrate(uint64_t rate) {
     const std::string& worker = m_pools[m_poolIdx.load()].worker;
     if (!worker.empty()) msg += ",\"worker\":\"" + json_escape(worker) + "\"";
     msg += "}";
-    // Best-effort: hashrate bukan share, kegagalan kirim terlihat lewat recv
-    // loop yang akan kehilangan koneksi dan reconnect.
+    // Best-effort: hashrate bukan share. Bila sendLine gagal, ia menutup socket
+    // (shutdown) sehingga recv loop melihat EOF dan reconnect.
     std::string sendErr;
     sendLine(msg, sendErr);
 }
