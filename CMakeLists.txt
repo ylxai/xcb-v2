@@ -140,6 +140,7 @@ set(MINER_HEADERS
     src/JsonUtil.hpp
     src/SendAll.hpp
     src/Log.hpp
+    src/LogSanitize.hpp
     src/Redact.hpp
     src/Stats.hpp
     src/Submitter.hpp
@@ -183,6 +184,11 @@ if(BUILD_TESTING)
     target_include_directories(send-all-test PRIVATE src)
     target_link_libraries(send-all-test PRIVATE Threads::Threads)
     add_test(NAME xcb-send-all COMMAND send-all-test)
+
+    # sanitizeForTerminal(): buang byte kontrol dari string pool sebelum printf.
+    add_executable(log-sanitize-test tests/log_sanitize_test.cpp)
+    target_include_directories(log-sanitize-test PRIVATE src)
+    add_test(NAME xcb-log-sanitize COMMAND log-sanitize-test)
 
     # Presedensi file parsial + fallback (wallet/worker/threads/light).
     add_executable(config-merge-test tests/config_merge_test.cpp)

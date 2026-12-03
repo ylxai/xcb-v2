@@ -1,5 +1,7 @@
 #include "Log.hpp"
 
+#include "LogSanitize.hpp"
+
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -121,18 +123,24 @@ void line(Level lvl, const std::string& tag, const std::string& msg, Color c) {
         printf("{\"ts\":\"%s\",\"level\":\"%s\",\"tag\":\"%s\",\"msg\":\"%s\"}\n", ts,
                levelName(lvl), jsonEscape(tag).c_str(), jsonEscape(msg).c_str());
     } else {
+        // tag/msg bisa memuat string dari pool (pesan error, notification).
+        // Byte kontrol mentah memecah baris log dan ESC bisa mengendalikan
+        // terminal, jadi disaring di sini — bukan per pemanggil — supaya setiap
+        // sink baru ikut terlindungi. Cabang JSON sudah lewat jsonEscape().
+        const std::string tagSafe = sanitizeForTerminal(tag);
+        const std::string msgSafe = sanitizeForTerminal(msg);
         if (g_color) {
             const char* lc = levelColor(lvl);
             const char* cc = colorCode(c);
             const char* reset = "\x1b[0m";
             if (cc[0]) {
-                printf("[%s] %s[%s%s%s] %s%s%s\n", ts, lc, cc, tag.c_str(), reset, cc, msg.c_str(),
-                       reset);
+                printf("[%s] %s[%s%s%s] %s%s%s\n", ts, lc, cc, tagSafe.c_str(), reset, cc,
+                       msgSafe.c_str(), reset);
             } else {
-                printf("[%s] %s[%s%s] %s%s\n", ts, lc, tag.c_str(), reset, lc, msg.c_str());
+                printf("[%s] %s[%s%s] %s%s\n", ts, lc, tagSafe.c_str(), reset, lc, msgSafe.c_str());
             }
         } else {
-            printf("[%s] [%s] %s\n", ts, tag.c_str(), msg.c_str());
+            printf("[%s] [%s] %s\n", ts, tagSafe.c_str(), msgSafe.c_str());
         }
     }
     fflush(stdout);
