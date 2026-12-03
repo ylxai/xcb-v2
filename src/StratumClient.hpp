@@ -59,8 +59,7 @@ public:
 
 private:
     void run();
-    void sendLine(const std::string& line);
-    bool sendFrame(const std::string& json);
+    bool sendLine(const std::string& line, std::string& err);
     std::string recvLine(double timeoutSec);
     std::string recvResponse(uint64_t wantId, double timeoutSec);
     bool openSocket(const PoolConfig& p);

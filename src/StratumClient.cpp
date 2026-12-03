@@ -3,6 +3,7 @@
 #include "JsonUtil.hpp"
 #include "Log.hpp"
 #include "Redact.hpp"
+#include "SendAll.hpp"
 #include "TargetNorm.hpp"
 
 #include <algorithm>
@@ -202,12 +203,15 @@ void StratumClient::notifyPoolChange() {
     if (m_onPoolChange) m_onPoolChange(m_poolIdx.load(), poolHost());
 }
 
-void StratumClient::sendLine(const std::string& line) {
+bool StratumClient::sendLine(const std::string& line, std::string& err) {
     std::lock_guard<std::mutex> lock(m_sendMutex);
     int fd = m_sock.load();
-    if (fd < 0) return;
+    if (fd < 0) {
+        err = "socket tertutup";
+        return false;
+    }
     std::string payload = line + "\n";
-    ::send(fd, payload.data(), payload.size(), MSG_NOSIGNAL);
+    return sendAll(fd, payload, err);
 }
 
 std::string StratumClient::recvLine(double timeoutSec) {
@@ -258,26 +262,39 @@ bool StratumClient::openSocket(const PoolConfig& p) {
         if (res) ::freeaddrinfo(res);
         return false;
     }
-    int fd = ::socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (fd < 0) {
-        ::freeaddrinfo(res);
-        return false;
+    // Coba semua hasil DNS (IPv6 lalu IPv4, atau sebaliknya). Dulu hanya hasil
+    // pertama yang dipakai: host dengan AAAA tidak reachable gagal connect
+    // padahal A-nya sehat. Bentuk ini sama dengan ConnPool::connectAndLogin().
+    int fd = -1;
+    for (struct addrinfo* ai = res; ai != nullptr; ai = ai->ai_next) {
+        fd = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd < 0) continue;
+        ::fcntl(fd, F_SETFL, O_NONBLOCK);
+        ::connect(fd, ai->ai_addr, ai->ai_addrlen);
+        struct pollfd pfd = {fd, POLLOUT, 0};
+        if (::poll(&pfd, 1, 10000) <= 0) {
+            ::close(fd);
+            fd = -1;
+            continue;
+        }
+        int soError = 0;
+        socklen_t errLen = sizeof(soError);
+        ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &errLen);
+        if (soError != 0) {
+            ::close(fd);
+            fd = -1;
+            continue;
+        }
+        break;  // kandidat pertama yang berhasil
     }
-    ::fcntl(fd, F_SETFL, O_NONBLOCK);
-    ::connect(fd, res->ai_addr, res->ai_addrlen);
     ::freeaddrinfo(res);
-    struct pollfd pfd = {fd, POLLOUT, 0};
-    if (::poll(&pfd, 1, 10000) <= 0) {
-        ::close(fd);
-        return false;
-    }
-    int soError = 0;
-    socklen_t errLen = sizeof(soError);
-    ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &errLen);
-    if (soError != 0) {
-        ::close(fd);
-        return false;
-    }
+    if (fd < 0) return false;
+
+    // Socket dikembalikan ke mode blocking di bawah, jadi tanpa timeout ini
+    // send() bisa memblokir worker selamanya bila pool berhenti membaca.
+    struct timeval tv{30, 0};
+    ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+
     ::fcntl(fd, F_SETFL, 0);
     m_sock.store(fd);
     m_recvBuf.clear();
@@ -400,7 +417,8 @@ bool StratumClient::doEthLogin() {
                       json_escape(pool.wallet) + "\",\"x\"]";
     if (!pool.worker.empty()) msg += ",\"worker\":\"" + json_escape(pool.worker) + "\"";
     msg += "}";
-    sendLine(msg);
+    std::string sendErr;
+    if (!sendLine(msg, sendErr)) return false;
 
     std::string resp = recvResponse(id, 15.0);
     if (resp.empty()) return false;
@@ -430,7 +448,8 @@ bool StratumClient::doEthGetWork() {
     uint64_t id = m_msgId.fetch_add(1);
     std::string msg = "{\"id\":" + std::to_string(id) +
                       ",\"method\":\"eth_getWork\",\"params\":[]}";
-    sendLine(msg);
+    std::string sendErr;
+    if (!sendLine(msg, sendErr)) return false;
 
     std::string resp = recvResponse(id, 10.0);
     if (resp.empty()) return false;
@@ -574,8 +593,13 @@ bool StratumClient::submitShare(const std::string& headerHex, const std::string&
         int fd = m_sock.load();
         if (fd >= 0) {
             std::string payload = msg + "\n";
-            sent = ::send(fd, payload.data(), payload.size(), MSG_NOSIGNAL) ==
-                   (ssize_t)payload.size();
+            std::string err;
+            sent = sendAll(fd, payload, err);
+            if (!sent) {
+                // Baris yang setengah terkirim merusak stream newline-delimited;
+                // tutup arah baca/tulis supaya recv loop melihat EOF dan reconnect.
+                ::shutdown(fd, SHUT_RDWR);
+            }
         }
     }
     if (!sent) {
@@ -601,5 +625,8 @@ void StratumClient::submitHashrate(uint64_t rate) {
     const std::string& worker = m_pools[m_poolIdx.load()].worker;
     if (!worker.empty()) msg += ",\"worker\":\"" + json_escape(worker) + "\"";
     msg += "}";
-    sendLine(msg);
+    // Best-effort: hashrate bukan share, kegagalan kirim terlihat lewat recv
+    // loop yang akan kehilangan koneksi dan reconnect.
+    std::string sendErr;
+    sendLine(msg, sendErr);
 }

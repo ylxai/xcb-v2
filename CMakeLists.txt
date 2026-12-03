@@ -138,6 +138,7 @@ set(MINER_HEADERS
     src/Hashing/RandomXV2.hpp
     src/Config.hpp
     src/JsonUtil.hpp
+    src/SendAll.hpp
     src/Log.hpp
     src/Redact.hpp
     src/Stats.hpp
@@ -176,6 +177,12 @@ if(BUILD_TESTING)
     add_executable(hostport-test tests/hostport_test.cpp)
     target_include_directories(hostport-test PRIVATE src)
     add_test(NAME xcb-hostport COMMAND hostport-test)
+
+    # sendAll(): loop short-write untuk stream JSON newline-delimited.
+    add_executable(send-all-test tests/send_all_test.cpp)
+    target_include_directories(send-all-test PRIVATE src)
+    target_link_libraries(send-all-test PRIVATE Threads::Threads)
+    add_test(NAME xcb-send-all COMMAND send-all-test)
 
     # Presedensi file parsial + fallback (wallet/worker/threads/light).
     add_executable(config-merge-test tests/config_merge_test.cpp)
