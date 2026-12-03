@@ -1,6 +1,6 @@
 # Jejak audit dan remediasi
 
-> Status: current · Diperbarui: 2026-12-01 · Basis: `main` `00ae3f0`
+> Status: current · Diperbarui: 2026-12-03 · Basis: `main` `dfb8536`
 
 Dokumen ini mencatat audit yang pernah dilakukan, hasilnya, dan apa yang
 sudah/ belum ditindaklanjuti. Ini sejarah, bukan daftar tugas aktif.
@@ -16,6 +16,16 @@ sudah/ belum ditindaklanjuti. Ini sejarah, bukan daftar tugas aktif.
   boleh dipakai sebagai dasar patch.
 
 Dokumen lengkap: [`docs/review/`](../../review/README.md).
+
+## Audit 2026-12-03
+
+- 13 temuan (T1–T13) dilaporkan di chat, lalu diverifikasi terhadap kode:
+  **12 nyata, T7 bukan cacat** (satu penulis, thread yang sama), **T3 inert**
+  (`-p` menulis `PoolConfig::password` yang tidak pernah dibaca).
+- T5 dan T11 menyentuh jalur yang fleet jalankan (randomy); sisanya laten.
+- Rencana eksekusi, urutan PR, dan keputusan ada di
+  [operations/audit-remediation-plan.md](../operations/audit-remediation-plan.md).
+- Belum ada perbaikan per 2026-12-03.
 
 ## Remediasi
 
