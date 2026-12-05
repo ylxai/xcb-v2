@@ -1,0 +1,56 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Repo root = android/.. (sumber CMake tree xcb-v2).
+def repoRoot = rootProject.projectDir.parentFile
+def abi = (findProperty('xcbAbi') ?: 'x86_64').toString()
+def apiLevel = 28
+def assetsDir = file("$buildDir/xcb-assets")
+
+android {
+    namespace 'com.xcb.miner'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.xcb.miner'
+        minSdk 24
+        // targetSdk 28 disengaja: aplikasi yang menarget API 29+ dilarang mmap
+        // PROT_WRITE|PROT_EXEC, sedangkan JIT RandomX membutuhkannya. Karena
+        // APK ini di-sideload (Play Store melarang penambang crypto), target 28
+        // masih bisa dipasang dan JIT tetap hidup — sama seperti Termux.
+        targetSdk 28
+        versionCode 1
+        versionName '1.0'
+    }
+
+    sourceSets {
+        main {
+            assets.srcDirs += [assetsDir]
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+}
+
+// Build biner native (OpenSSL statis + xcb + libsyscache.so) memakai toolchain
+// NDK, lalu hasilnya masuk sebagai assets yang diekstrak saat runtime.
+tasks.register('buildNative', Exec) {
+    workingDir repoRoot
+    commandLine 'sh', "${repoRoot}/android/build-native.sh", abi, "$apiLevel", "$assetsDir"
+    inputs.dir("${repoRoot}/src").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir("${repoRoot}/external").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file("${repoRoot}/CMakeLists.txt")
+    // ABI, API level, dan skrip build-nya sendiri adalah input: ganti -PxcbAbi
+    // tanpa clean tidak boleh mengemas biner ABI lama.
+    inputs.property('xcbAbi', abi)
+    inputs.property('xcbApiLevel', apiLevel)
+    inputs.file("${repoRoot}/android/build-native.sh")
+    outputs.dir(assetsDir)
+}
+
+tasks.named('preBuild').configure { dependsOn 'buildNative' }
