@@ -1,6 +1,7 @@
 #include "Config.hpp"
 #include "Hashing/RandomXV2.hpp"
 #include "ConfigMerge.hpp"
+#include "CpuQuota.hpp"  // kuota CPU cgroup Android (Android-only)
 #include "HostPort.hpp"
 #include "Redact.hpp"
 #include <algorithm>
@@ -447,8 +448,12 @@ MinerConfig Config::parse(int argc, char* argv[]) {
         if (envThreads && envThreads[0] != '\0')
             cfg.threads = static_cast<int>(numOr(envThreads, 0, 0, 4096, "THREADS"));
         // Default threads = CPU yang boleh dipakai (sama seperti jalur file/CLI)
-        if (cfg.threads <= 0)
+        if (cfg.threads <= 0) {
             cfg.threads = std::max(1, static_cast<int>(usableCpus().size()));
+#if defined(__ANDROID__)
+            cfg.threads = clampThreadsToQuota(cfg.threads);
+#endif
+        }
         applyEnvFlags();
         std::cout << "[Config] Using env: POOL=" << envPool
                   << " WALLET=" << xcb::redactWallet(envWallet) << std::endl;
@@ -740,6 +745,9 @@ MinerConfig Config::parse(int argc, char* argv[]) {
     if (cfg.threads <= 0) {
         const size_t usable = usableCpus().size();
         cfg.threads = std::max(1, static_cast<int>(usable));
+#if defined(__ANDROID__)
+        cfg.threads = clampThreadsToQuota(cfg.threads);
+#endif
         const long online = sysconf(_SC_NPROCESSORS_ONLN);
         if (online > 0 && usable > 0 && static_cast<size_t>(online) != usable)
             std::cout << "[Config] threads=" << cfg.threads << " (CPU boleh dipakai " << usable
