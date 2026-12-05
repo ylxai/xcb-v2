@@ -27,6 +27,8 @@ struct MinerConfig {
     int threads = 0;          // 0 = auto (jumlah CPU yang boleh dipakai proses)
     bool fastMem = true;      // dataset 2 GiB (FAST) vs cache saja (LIGHT)
     bool largePages = true;
+    // Collapse dataset ke THP bila hugepages tidak terpakai (Android/Termux).
+    bool thpCollapse = false;
     uint32_t nonceOffset = 0;
 };
 

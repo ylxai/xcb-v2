@@ -325,7 +325,8 @@ struct ConnMiner::Impl {
         if (cfg.fastMem) {
             lg::info("sysd", "dataset FAST (~2 GiB) init dengan " +
                                  std::to_string(cfg.threads) + " thread...");
-            ctx = std::make_shared<rxv2::Context>(key.data(), true, cfg.largePages, cfg.threads);
+            ctx = std::make_shared<rxv2::Context>(key.data(), true, cfg.largePages, cfg.threads,
+                                                 /*v2=*/true, cfg.thpCollapse);
             if (!ctx->ok()) {
                 lg::warn("sysd", "FAST gagal (" + ctx->error() + "), fallback LIGHT");
                 ctx = std::make_shared<rxv2::Context>(key.data(), false, false, 1);
