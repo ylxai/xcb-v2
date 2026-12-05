@@ -5,7 +5,8 @@
 #   ./setup.sh --debug      Setup + build Debug
 #   ./setup.sh --clean      Bersihkan build lama, lalu setup fresh
 #
-# Berjalan di: Ubuntu/Debian, Fedora/RHEL, Arch (+turunan), Alpine, macOS
+# Berjalan di: Ubuntu/Debian, Fedora/RHEL, Arch (+turunan), Alpine, macOS,
+# Termux (Android)
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -35,6 +36,16 @@ done
 # ID bersifat opsional di /etc/os-release, dan ID_LIKE menangkap turunan
 # (cachyos/endeavouros -> arch, pop -> debian) tanpa perlu daftar panjang.
 detect_os() {
+  # Termux (Android) bukan distro: tidak ada /etc/os-release, dan paketnya
+  # dikelola pkg/apk di $PREFIX. Deteksi lebih dulu supaya whitelist distro
+  # di bawah tidak menolaknya.
+  if [ -n "${TERMUX_VERSION:-}" ]; then
+    echo termux
+    return
+  fi
+  case "${PREFIX:-}" in
+    *com.termux*) echo termux; return ;;
+  esac
   if [ -r /etc/os-release ]; then
     local ID="" ID_LIKE=""
     # shellcheck disable=SC1091
@@ -63,9 +74,12 @@ OS_FAMILY=$(detect_os_family)
 info "Detected OS: $OS${OS_FAMILY:+ (family: $OS_FAMILY)}"
 
 # sudo hanya dipakai kalau bukan root dan sudo tersedia (container biasanya root
-# tanpa sudo terpasang).
+# tanpa sudo terpasang). Termux tidak punya root maupun sudo — paket dipasang
+# langsung sebagai user aplikasi.
 SUDO=""
-if [ "$(id -u)" -ne 0 ]; then
+if [ "$OS" = "termux" ]; then
+  SUDO=""
+elif [ "$(id -u)" -ne 0 ]; then
   if command -v sudo >/dev/null 2>&1; then
     SUDO="sudo"
   else
@@ -98,6 +112,10 @@ install_deps() {
     macos*)
       check_cmd brew || { err "Homebrew required — https://brew.sh"; exit 1; }
       brew install cmake openssl pkg-config ;;
+    termux*)
+      # Tidak ada openssl-dev / libssl-dev / build-essential di Termux; paket
+      # `openssl` sudah membawa header dan file .pc.
+      pkg install -y clang cmake make git pkg-config openssl ;;
     *)
       err "Unsupported OS: $OS"
       err "Install manual: cmake, g++/clang++, git, openssl-dev, pkg-config"
@@ -111,7 +129,10 @@ check_cmd cmake      || MISSING+=(cmake)
 check_cmd git        || MISSING+=(git)
 check_cmd pkg-config || MISSING+=(pkg-config)
 { check_cmd g++ || check_cmd clang++; } || MISSING+=(compiler)
-if ! pkg-config --exists openssl 2>/dev/null && [ ! -f /usr/include/openssl/ssl.h ]; then
+if [ "$OS" = "termux" ]; then
+  # Header OpenSSL ada di $PREFIX/include, bukan /usr/include.
+  pkg-config --exists openssl 2>/dev/null || MISSING+=(openssl)
+elif ! pkg-config --exists openssl 2>/dev/null && [ ! -f /usr/include/openssl/ssl.h ]; then
   MISSING+=(openssl-dev)
 fi
 
@@ -153,7 +174,11 @@ fi
 info "Building xcb ($BUILD_TYPE)..."
 mkdir -p build && cd build
 cmake .. -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-cmake --build . --parallel "$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
+JOBS=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
+# Termux/Android: CPU yang terlihat bisa jauh lebih banyak daripada kuota
+# cgroup (emulator: 20 vCPU, kuota 6 core). -j20 hanya menambah throttling.
+if [ "$OS" = "termux" ] && [ "$JOBS" -gt 4 ]; then JOBS=4; fi
+cmake --build . --parallel "$JOBS"
 cd ..
 ok "Build: build/xcb"
 

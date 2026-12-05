@@ -2,6 +2,7 @@
 // kosong, dan fallback tiga file. Dijalankan lewat ctest (xcb-config-parse).
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <set>
 #include <string>
@@ -44,8 +45,11 @@ static void expectBool(const char* what, bool got, bool want) {
 }
 
 static std::string makeRoot() {
-    char tmpl[] = "/tmp/xcb-config-parse-XXXXXX";
-    char* d = mkdtemp(tmpl);
+    // temp_directory_path() menghormati $TMPDIR (wajib di Android/Termux,
+    // yang tidak punya /tmp yang bisa ditulis) dan jatuh ke /tmp di Linux.
+    std::string tmpl =
+        (std::filesystem::temp_directory_path() / "xcb-config-parse-XXXXXX").string();
+    char* d = mkdtemp(tmpl.data());
     if (!d) {
         std::perror("mkdtemp");
         std::exit(1);

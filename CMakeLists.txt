@@ -161,6 +161,11 @@ endif()
 # Executable
 # ============================================================
 add_executable(xcb ${MINER_SOURCES} ${MINER_HEADERS})
+# bionic (Android/Termux) lacks pthread_setaffinity_np below API 36. The shim
+# header expands to nothing on other platforms (its body is #if __ANDROID__),
+# so force-including it is a no-op for Linux builds.
+target_compile_definitions(xcb PRIVATE _GNU_SOURCE)
+target_compile_options(xcb PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/src/PlatformAffinity.hpp)
 # Header src/*.hpp (Log.hpp, Redact.hpp, dst.) juga di-include dari
 # subdirektori (src/bloz/, src/zcd/, src/Hashing/); quoted include hanya
 # mencari relatif ke direktori file sumber, jadi -I src wajib eksplisit.
@@ -204,6 +209,9 @@ if(BUILD_TESTING)
     # Config.cpp ditautkan langsung; rxv2::memNeed() distub di test.
     add_executable(config-parse-test tests/config_parse_test.cpp src/Config.cpp)
     target_include_directories(config-parse-test PRIVATE src)
+    # Config.cpp memakai cpu_set_t/CPU_ZERO; di bionic itu butuh _GNU_SOURCE.
+    # Di Linux flag ini sudah didefinisikan g++, jadi tidak mengubah apa pun.
+    target_compile_definitions(config-parse-test PRIVATE _GNU_SOURCE)
     add_test(NAME xcb-config-parse COMMAND config-parse-test)
 
     # Backend BLOZ: parser job (blob 80 byte, target 8 byte LE, seed_hash 64
