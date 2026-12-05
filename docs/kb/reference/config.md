@@ -1,6 +1,6 @@
 # Konfigurasi
 
-> Status: current · Diperbarui: 2026-12-01 · Basis: `main` `00ae3f0`
+> Status: current · Diperbarui: 2026-12-06 · Basis: `main` `0fb75c5`
 
 ## Precedence
 
@@ -90,6 +90,14 @@ Berlaku juga untuk `-u wallet.auto`.
 | `--address` / `--conn-address` | alamat reward CONN |
 | `--nonce-offset N` | offset nonce CONN |
 | `--tls` / `--plain` | paksa transport bloz/zcd |
+| `--thp=auto\|off` | collapse dataset ke THP bila hugepages tidak terpakai (default `off`; `auto` di Android) |
+
+`--thp=auto` meminta kernel meng-collapse dataset ke transparent hugepages
+setelah inisialisasi, hanya bila hugepages eksplisit tidak terpakai
+(alokasi gagal atau `--no-large-pages`). Di host yang berhasil mendapat
+hugepages, flag ini tidak berefek. Default mati di Linux dan aktif di
+Android/Termux (`__ANDROID__`), karena build Android tanpa root tidak bisa
+hugepages eksplisit.
 
 ## `pool.cfg`
 
