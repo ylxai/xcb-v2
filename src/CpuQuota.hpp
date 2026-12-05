@@ -69,32 +69,43 @@ inline int androidCpuQuota() {
         if (cores > 0 && (best == 0 || cores < best)) best = cores;
     };
 
+    // fn dipanggil untuk path cgroup dan semua leluhurnya sampai root ("/").
+    // Kuota bisa diwariskan dari leluhur saat cgroup proses sendiri unlimited.
+    auto walk = [](std::string p, const auto& fn) {
+        if (p.empty()) p = "/";
+        for (;;) {
+            fn(p);
+            if (p == "/") break;
+            const auto slash = p.find_last_of('/');
+            p = (slash == std::string::npos || slash == 0) ? "/" : p.substr(0, slash);
+        }
+    };
+
     // v2: baca cpu.max di cgroup proses dan semua leluhurnya, pakai nilai
     // terketat dari yang bukan "max". Lalu root mount: di Android
     // /sys/fs/cgroup di-mount di cgroup root proses (cgroup namespace), jadi
     // <mount><path>/cpu.max bisa tidak ada dan kuotanya ada di
     // <mount>/cpu.max.
     if (!v2.empty()) {
-        std::string p = v2;
-        for (;;) {
-            consider(androidCpuMaxCores("/sys/fs/cgroup" + p + "/cpu.max"));
-            const auto slash = p.find_last_of('/');
-            if (slash == std::string::npos || slash == 0) break;
-            p = p.substr(0, slash);
-        }
+        walk(v2, [&consider](const std::string& p) {
+            const std::string dir = (p == "/") ? "/sys/fs/cgroup" : "/sys/fs/cgroup" + p;
+            consider(androidCpuMaxCores(dir + "/cpu.max"));
+        });
     }
     consider(androidCpuMaxCores("/sys/fs/cgroup/cpu.max"));
 
     // v1: controller cpu di-mount terpisah di Android; lokasi umumnya
-    // /dev/cpuctl, bukan /sys/fs/cgroup/cpu.
+    // /dev/cpuctl, bukan /sys/fs/cgroup/cpu. Telusuri leluhurnya juga.
     if (!v1.empty()) {
         const char* bases[] = {"/sys/fs/cgroup/cpu", "/sys/fs/cgroup/cpu,cpuacct",
                                "/dev/cpuctl"};
         for (const char* b : bases) {
-            const std::string base = std::string(b) + v1;
-            const long q = androidQuotaRead((base + "/cpu.cfs_quota_us").c_str());
-            const long p = androidQuotaRead((base + "/cpu.cfs_period_us").c_str());
-            if (q > 0 && p > 0) consider(static_cast<int>((q + p - 1) / p));
+            walk(v1, [&consider, b](const std::string& p) {
+                const std::string dir = (p == "/") ? b : std::string(b) + p;
+                const long q = androidQuotaRead((dir + "/cpu.cfs_quota_us").c_str());
+                const long per = androidQuotaRead((dir + "/cpu.cfs_period_us").c_str());
+                if (q > 0 && per > 0) consider(static_cast<int>((q + per - 1) / per));
+            });
         }
     }
     return best;
