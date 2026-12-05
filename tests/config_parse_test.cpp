@@ -100,8 +100,8 @@ int main() {
         expectStr("env pool host", cfg.connPoolHost, "127.0.0.1");
         expectInt("env pool port", cfg.connPoolPort, 17194);
         expectStr("conn address", cfg.connAddress, "testaddr");
-        const int rc = std::system(("rm -rf " + root).c_str());
-        (void)rc;
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
     }
 
     // 2. server[1]= kosong di file lokal tidak menutup fallback. Kandidat
@@ -119,8 +119,8 @@ int main() {
             expectStr("fallback host", cfg.pools[0].host, "127.0.0.1");
             expectStr("fallback wallet", cfg.pools[0].wallet, "fbwallet");
         }
-        const int rc = std::system(("rm -rf " + root).c_str());
-        (void)rc;
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
     }
 
     // 2b. Placeholder kosong (threads=, light=, conn_nonce_offset=,
@@ -140,8 +140,8 @@ int main() {
         expectBool("placeholder fullMemAuto", cfg.fullMemAuto, false);
         expectInt("placeholder nonce", static_cast<long>(cfg.nonceOffset), 7);
         expectStr("placeholder cookie", cfg.connCookie, "/tmp/fb-cookie");
-        const int rc = std::system(("rm -rf " + root).c_str());
-        (void)rc;
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
     }
 
     // 3. Nilai backend kosong bukan backend.
@@ -167,8 +167,8 @@ int main() {
         MinerConfig cfg = Config::loadFile(valid, &opened, &parsed, &keys);
         expectBool("server valid", parsed, true);
         expectInt("server valid pools", static_cast<long>(cfg.pools.size()), 1);
-        const int rc = std::system(("rm -rf " + root).c_str());
-        (void)rc;
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
     }
 
     if (g_fail) {

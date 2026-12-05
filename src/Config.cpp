@@ -1,6 +1,7 @@
 #include "Config.hpp"
 #include "Hashing/RandomXV2.hpp"
 #include "ConfigMerge.hpp"
+#include "CpuQuota.hpp"  // kuota CPU cgroup Android (Android-only)
 #include "HostPort.hpp"
 #include "Redact.hpp"
 #include <algorithm>
@@ -43,75 +44,6 @@ std::vector<int> Config::usableCpus() {
     }
     return cpus;
 }
-
-#if defined(__ANDROID__)
-// Kuota CPU cgroup proses ini dalam core (ceil(quota/period)); 0 = tidak
-// diketahui. sched_getaffinity() di atas melaporkan CPU yang boleh dipakai,
-// tetapi cpu.max di Android bisa jauh lebih kecil (emulator: 20 vCPU dengan
-// kuota 6 core) dan thread berlebih hanya menambah throttling. Path cgroup
-// dibaca dari /proc/self/cgroup karena berbeda per proses.
-static long readLong(const char* path);  // didefinisikan di bawah
-
-static int androidCpuQuota() {
-    std::ifstream cg("/proc/self/cgroup");
-    if (!cg.is_open()) return 0;
-    std::string line;
-    while (std::getline(cg, line)) {
-        // cgroup v2: "0::/path" -> /sys/fs/cgroup<path>/cpu.max ("quota period").
-        if (line.rfind("0::", 0) == 0) {
-            const std::string rel = line.substr(3);
-            // Di Android, /sys/fs/cgroup di-mount di cgroup root proses (cgroup
-            // namespace), jadi cpu.max ada di root mount — bukan di
-            // <mount><path> seperti di host biasa. Coba keduanya.
-            std::ifstream f("/sys/fs/cgroup" + rel + "/cpu.max");
-            if (!f.is_open()) f.open("/sys/fs/cgroup/cpu.max");
-            // cpu.max tidak ada = controller cpu bukan di hierarki v2 ini;
-            // lanjut cari baris v1 di bawah.
-            if (!f.is_open()) continue;
-            std::string quota;
-            long period = 0;
-            if (!(f >> quota >> period) || period <= 0) return 0;
-            if (quota == "max") return 0;
-            long long q = 0;
-            try {
-                q = std::stoll(quota);
-            } catch (...) {
-                return 0;
-            }
-            if (q <= 0) return 0;
-            return static_cast<int>((q + period - 1) / period);
-        }
-        // cgroup v1: "N:cpu,cpuacct:/path". Cocokkan token controller persis,
-        // supaya "cpuset" tidak dianggap "cpu".
-        const auto c1 = line.find(':');
-        if (c1 == std::string::npos) continue;
-        const auto c2 = line.find(':', c1 + 1);
-        if (c2 == std::string::npos) continue;
-        const std::string ctrls = "," + line.substr(c1 + 1, c2 - c1 - 1) + ",";
-        if (ctrls.find(",cpu,") == std::string::npos) continue;
-        const std::string dir = line.substr(c2 + 1);
-        // Android me-mount cpu dan cpuacct terpisah di sebagian kernel.
-        const char* bases[] = {"/sys/fs/cgroup/cpu", "/sys/fs/cgroup/cpu,cpuacct"};
-        for (const char* b : bases) {
-            const std::string base = std::string(b) + dir;
-            const long q = readLong((base + "/cpu.cfs_quota_us").c_str());
-            const long p = readLong((base + "/cpu.cfs_period_us").c_str());
-            if (q > 0 && p > 0) return static_cast<int>((q + p - 1) / p);
-        }
-        return 0;
-    }
-    return 0;
-}
-
-// Turunkan jumlah thread default ke kuota cgroup; log hanya saat menurunkan.
-static int clampThreadsToQuota(int threads) {
-    const int quota = androidCpuQuota();
-    if (quota <= 0 || quota >= threads) return threads;
-    std::cout << "[Config] threads=" << quota << " (kuota cgroup " << quota
-              << " core lebih kecil dari " << threads << " CPU yang terlihat)" << std::endl;
-    return quota;
-}
-#endif
 
 // Nama worker dari hostname. Pool ETHPROXY memakai worker sebagai label bebas,
 // tapi ia ikut dalam string login "wallet.worker" — karakter aneh (titik,

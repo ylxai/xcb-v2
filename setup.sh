@@ -126,6 +126,7 @@ install_deps() {
 
 MISSING=()
 check_cmd cmake      || MISSING+=(cmake)
+check_cmd make       || MISSING+=(make)
 check_cmd git        || MISSING+=(git)
 check_cmd pkg-config || MISSING+=(pkg-config)
 { check_cmd g++ || check_cmd clang++; } || MISSING+=(compiler)

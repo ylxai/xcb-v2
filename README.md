@@ -28,7 +28,7 @@ Semua env vars dibaca langsung. Precedence: **CLI flags > env vars > `pool.cfg`*
 | `WALLET` | — | Alamat wallet (wajib; tidak ada default di image) |
 | `POOL` | `sg.catchthatrabbit.com:8008` | Host pool `host:port` |
 | `WORKER` | `pool` | Nama worker (ditampilkan pool sebagai `wallet.worker`). `auto` = hostname mesin |
-| `THREADS` | *(kosong)* | Jumlah thread. **Kosong = auto (jumlah CPU cores)** |
+| `THREADS` | *(kosong)* | Jumlah thread. **Kosong = auto (jumlah CPU cores)**. Di Android jumlah otomatis dibatasi kuota cgroup CPU |
 | `FULL_MEM` | *(auto)* | `1` = dataset full 264MB, `0`/`false` = light 256MB. Kosong = pilih otomatis dari RAM tersedia / cgroup limit (ambang 776MB) |
 | `LARGE_PAGES` | *(auto)* | `1` = huge pages, `0`/`false` = memori biasa. Kosong = menyala hanya kalau huge page cukup |
 | `LOG_SHARES` | *(false)* | `1` = print setiap share found/accepted (default quiet — pool difficulty rendah sangat noisy) |

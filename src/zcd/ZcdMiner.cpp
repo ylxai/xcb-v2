@@ -12,6 +12,7 @@
 #include <thread>
 #include <vector>
 
+#include "../CpuQuota.hpp"
 #include "../Hashing/RandomXV2.hpp"
 #include "../Log.hpp"
 #include "ZcdCommitment.hpp"
@@ -372,6 +373,9 @@ bool Miner::start(const MinerConfig& cfg, std::string& err) {
     if (m_impl->cfg.threads <= 0) {
         const int n = static_cast<int>(usableCpus().size());
         m_impl->cfg.threads = n > 0 ? n : 1;
+#if defined(__ANDROID__)
+        m_impl->cfg.threads = clampThreadsToQuota(m_impl->cfg.threads);
+#endif
     }
     m_impl->pool = std::make_unique<Pool>(cfg.pool);
 

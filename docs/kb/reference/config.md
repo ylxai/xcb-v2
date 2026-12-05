@@ -33,7 +33,7 @@ Di host fleet, config tidak memakai `pool.cfg`: systemd membaca
 | `WALLET` | — | alamat reward; wajib untuk pool |
 | `POOL` | — (port 8008) | `host:port` pool; host wajib untuk mode pool |
 | `WORKER` | `worker` | nama worker; `auto` = hostname yang dibersihkan |
-| `THREADS` | kosong | jumlah thread; kosong = jumlah core |
+| `THREADS` | kosong | jumlah thread; kosong = jumlah core (di Android dibatasi kuota cgroup CPU) |
 | `FULL_MEM` | auto | `1` full dataset, `0` light |
 | `LARGE_PAGES` | auto | `1` hugepages, `0` memori biasa |
 | `LOG_SHARES` | false | `1` cetak setiap share |
