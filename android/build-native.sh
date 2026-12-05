@@ -24,7 +24,7 @@ WORK="$ROOT/build-android/$ABI"
 SDK=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Android/Sdk}}
 NDK=${ANDROID_NDK_HOME:-}
 if [ -z "$NDK" ]; then
-    NDK=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+    NDK=$(find "$SDK/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
 fi
 if [ -z "$NDK" ] || [ ! -f "$NDK/build/cmake/android.toolchain.cmake" ]; then
     echo "NDK tidak ditemukan — set ANDROID_NDK_HOME" >&2
@@ -40,7 +40,7 @@ fi
 CMAKE=$(command -v cmake || true)
 NINJA=$(command -v ninja || true)
 if [ -z "$CMAKE" ]; then
-    CMAKE_DIR=$(ls -d "$SDK"/cmake/* 2>/dev/null | sort -V | tail -1 || true)
+    CMAKE_DIR=$(find "$SDK/cmake" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
     if [ -n "$CMAKE_DIR" ] && [ -x "$CMAKE_DIR/bin/cmake" ]; then
         CMAKE="$CMAKE_DIR/bin/cmake"
         [ -n "$NINJA" ] || NINJA="$CMAKE_DIR/bin/ninja"
