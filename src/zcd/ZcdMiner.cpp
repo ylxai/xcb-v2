@@ -115,7 +115,8 @@ struct Miner::Impl {
         lg::info("sysd", "membangun engine (seed " + kh.substr(0, 16) + "…, " +
                             std::to_string(cfg.fastMem ? 2080 : 256) + " MB)");
         auto ctx = std::make_shared<rxv2::Context>(key, sizeof(key), cfg.fastMem, cfg.largePages,
-                                                  static_cast<int>(cfg.threads));
+                                                  static_cast<int>(cfg.threads), /*v2=*/true,
+                                                  cfg.thpCollapse);
         if (!ctx->ok()) {
             setEngineError(ctx->error());
             lg::error("sysd", "engine gagal: " + ctx->error());

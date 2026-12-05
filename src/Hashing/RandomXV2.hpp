@@ -40,11 +40,11 @@ public:
     // dataset dan salt Argon2 sama di kedua mode, jadi satu library melayani
     // keduanya.
     Context(const uint8_t key[32], bool fast, bool largePages, int initThreads,
-            bool v2 = true);
+            bool v2 = true, bool thp = false);
     // Varian umum: RandomX memakai key persis sepanjang keyLen byte (vektor
     // uji upstream memakai key 12 byte "test key 000", bukan 32 byte padded).
     Context(const uint8_t* key, size_t keyLen, bool fast, bool largePages,
-            int initThreads, bool v2 = true);
+            int initThreads, bool v2 = true, bool thp = false);
     ~Context();
 
     Context(const Context&) = delete;

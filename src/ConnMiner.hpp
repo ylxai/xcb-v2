@@ -24,6 +24,8 @@ struct ConnMinerConfig {
     int threads = 1;
     bool fastMem = true;    // FAST dataset ~2 GiB (hash sama dengan LIGHT)
     bool largePages = true; // coba hugepages, fallback otomatis
+    // Collapse dataset ke THP bila hugepages tidak terpakai (Android/Termux).
+    bool thpCollapse = false;
 
     // Jika poolHost diisi: mining lewat pool rplant (algo rx/2b) alih-alih
     // solo RPC. Protokol pool: login/job/submit (xmrig-style), blob 76 byte +

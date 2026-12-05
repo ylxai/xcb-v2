@@ -73,6 +73,7 @@ int run(const ::MinerConfig& cfg, std::atomic<bool>& running) {
     mc.threads = cfg.threads;
     mc.fastMem = cfg.fullMem;
     mc.largePages = cfg.largePages;
+    mc.thpCollapse = cfg.thpCollapse;
     mc.nonceOffset = cfg.nonceOffset;
 
     lg::info("sysd", "mulai: pool " + mc.pool.host + ":" +

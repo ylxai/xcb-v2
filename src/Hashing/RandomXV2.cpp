@@ -1,5 +1,7 @@
 #include "RandomXV2.hpp"
 
+#include "ThpCollapse.hpp"
+
 #include <algorithm>
 #include <cstring>
 #include <thread>
@@ -59,11 +61,12 @@ rxv2_flags baseFlags(bool v2) {
 
 }  // namespace
 
-Context::Context(const uint8_t key[32], bool fast, bool largePages, int initThreads, bool v2)
-    : Context(key, 32, fast, largePages, initThreads, v2) {}
+Context::Context(const uint8_t key[32], bool fast, bool largePages, int initThreads, bool v2,
+                 bool thp)
+    : Context(key, 32, fast, largePages, initThreads, v2, thp) {}
 
 Context::Context(const uint8_t* key, size_t keyLen, bool fast, bool largePages, int initThreads,
-                 bool v2)
+                 bool v2, bool thp)
     : m_v2(v2) {
     const rxv2_flags base = baseFlags(m_v2);
     rxv2_flags allocFlags = base;
@@ -105,6 +108,16 @@ Context::Context(const uint8_t* key, size_t keyLen, bool fast, bool largePages, 
             });
         }
         for (auto& t : threads) t.join();
+
+        // Tanpa hugepages eksplisit (Android/Termux, VPS tanpa hugepages)
+        // minta kernel meng-collapse dataset ke THP. Di host yang berhasil
+        // mendapat hugepages (m_largePages) ini tidak dipanggil sama sekali,
+        // jadi perilaku Linux dengan hugepages tidak berubah.
+        if (thp && !m_largePages) {
+            xcbMaybeCollapseThp(randomx_get_dataset_memory(static_cast<randomx_dataset*>(m_dataset)),
+                                static_cast<size_t>(randomx_dataset_item_count()) *
+                                    RANDOMX_DATASET_ITEM_SIZE);
+        }
 
         // FAST VM membaca dataset saja; cache 256 MiB bisa dilepas.
         randomx_release_cache(static_cast<randomx_cache*>(m_cache));

@@ -544,6 +544,21 @@ MinerConfig Config::parse(int argc, char* argv[]) {
             cfg.largePages = false;
             cfg.largePagesAuto = false;
 
+        } else if (arg.compare(0, 6, "--thp=") == 0) {
+            // Collapse dataset ke transparent hugepages saat hugepages
+            // eksplisit tidak dipakai. auto = aktif, off = mati; default
+            // Android auto, Linux off.
+            const std::string v = arg.substr(6);
+            if (v == "auto") {
+                cfg.thpCollapse = true;
+            } else if (v == "off") {
+                cfg.thpCollapse = false;
+            } else {
+                std::cerr << "[Config] --thp: nilai tidak dikenal '" << v
+                          << "' (pakai auto/off)" << std::endl;
+                exit(1);
+            }
+
         } else if (arg == "--no-jit") {
             cfg.useJIT = false;
 
@@ -633,6 +648,8 @@ MinerConfig Config::parse(int argc, char* argv[]) {
                       << "  --full-mem            Force full dataset (~264MB randomy, ~2080MB conn)\n"
                       << "  --large-pages         Force hugepages on\n"
                       << "  --no-large-pages      Force hugepages off\n"
+                      << "  --thp=auto|off        THP collapse for the dataset when hugepages\n"
+                      << "                        are unavailable (default: off; auto on Android)\n"
                       << "  --no-jit              Disable JIT\n"
                       << "  Tanpa flag di atas, FULL_MEM & LARGE_PAGES dipilih otomatis\n"
                       << "  dari RAM tersedia / cgroup limit / hugepages bebas.\n"

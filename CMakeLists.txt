@@ -110,6 +110,7 @@ set(MINER_SOURCES
     src/zcd/ZcdPool.cpp
     src/zcd/ZcdRun.cpp
     src/Hashing/RandomXV2.cpp
+    src/ThpCollapse.cpp
     src/Config.cpp
     src/Log.cpp
     src/Stats.cpp
@@ -136,6 +137,7 @@ set(MINER_HEADERS
     src/zcd/ZcdPool.hpp
     src/zcd/ZcdRun.hpp
     src/Hashing/RandomXV2.hpp
+    src/ThpCollapse.hpp
     src/Config.hpp
     src/JsonUtil.hpp
     src/SendAll.hpp

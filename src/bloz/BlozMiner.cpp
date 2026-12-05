@@ -135,7 +135,8 @@ struct Miner::Impl {
         // v2=false: Block Zero memakai program 256 instruksi (RandomX v1
         // kanonik). Dengan flag V2, digest berbeda dan semua share ditolak.
         auto ctx = std::make_shared<rxv2::Context>(key, sizeof(key), cfg.fastMem, cfg.largePages,
-                                                  static_cast<int>(cfg.threads), /*v2=*/false);
+                                                  static_cast<int>(cfg.threads), /*v2=*/false,
+                                                  cfg.thpCollapse);
         if (!ctx->ok()) {
             setEngineError(ctx->error());
             lg::error("sysd", "engine gagal: " + ctx->error());

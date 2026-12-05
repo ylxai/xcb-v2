@@ -58,6 +58,9 @@ private:
     randomx_dataset* m_dataset = nullptr;
     randomx_cache* m_cache = nullptr;
     randomx_flags m_flags;
+    // Collapse dataset ke THP bila alokasi hugepages gagal (Android/Termux,
+    // VPS tanpa hugepages). false = tidak pernah menyentuh madvise.
+    bool m_thpCollapse = false;
 
     std::vector<std::unique_ptr<Worker>> m_workers;
     int m_numThreads = 1;

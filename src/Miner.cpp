@@ -2,6 +2,7 @@
 
 #include "Log.hpp"
 #include "Sha3_512.hpp"
+#include "ThpCollapse.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -114,6 +115,7 @@ bool Miner::start(const MinerConfig& cfg) {
         m_flags = static_cast<randomx_flags>(m_flags & ~RANDOMX_FLAG_LARGE_PAGES);
     if (!cfg.useJIT) m_flags = static_cast<randomx_flags>(m_flags & ~RANDOMX_FLAG_JIT);
     if (!cfg.hardAES) m_flags = static_cast<randomx_flags>(m_flags & ~RANDOMX_FLAG_HARD_AES);
+    m_thpCollapse = cfg.thpCollapse;
 
     lg::info("sysd", "flags: JIT=" + std::to_string((m_flags & RANDOMX_FLAG_JIT) != 0) +
                            " FULL_MEM=" +
@@ -321,6 +323,15 @@ bool Miner::initDataset() {
             });
         }
         for (auto& th : initThreads) th.join();
+
+        // Alokasi hugepages gagal (flag sudah dilepas di atas): minta kernel
+        // meng-collapse dataset ke THP. No-op bila user tidak mengaktifkan
+        // --thp, dan tidak pernah dipanggil saat hugepages berhasil.
+        if (m_thpCollapse && !(m_flags & RANDOMX_FLAG_LARGE_PAGES)) {
+            xcbMaybeCollapseThp(
+                randomx_get_dataset_memory(m_dataset),
+                static_cast<size_t>(randomx_dataset_item_count()) * RANDOMX_DATASET_ITEM_SIZE);
+        }
 
         randomx_release_cache(m_cache);
         m_cache = nullptr;

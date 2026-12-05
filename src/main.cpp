@@ -233,6 +233,7 @@ int main(int argc, char* argv[]) {
         mc.threads = cfg.threads;
         mc.fastMem = cfg.fullMem;
         mc.largePages = cfg.largePages;
+        mc.thpCollapse = cfg.thpCollapse;
         mc.poolHost = cfg.connPoolHost;
         mc.poolPort = cfg.connPoolPort;
         mc.poolTls = cfg.connPoolTls;

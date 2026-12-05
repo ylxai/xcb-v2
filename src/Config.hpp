@@ -29,6 +29,17 @@ struct MinerConfig {
     bool fullMem = true;
     bool hardAES = true;
     bool largePages = true;
+#if defined(__ANDROID__)
+    // Android/Termux (user build, tanpa root) tidak bisa hugepages eksplisit;
+    // THP via MADV_COLLAPSE adalah satu-satunya jalan dan terukur +14% untuk
+    // BLOZ, jadi default-nya aktif di sana.
+    bool thpCollapse = true;
+#else
+    // Di Linux fleet memakai hugepages nyata; collapse hanya terjadi bila
+    // alokasi hugepages gagal, dan hanya kalau user memintanya lewat
+    // --thp=auto. Default mati supaya tidak ada perubahan perilaku.
+    bool thpCollapse = false;
+#endif
     // Auto = nilai di atas belum ditentukan user, jadi diisi dari hasil probe
     // host (RAM tersedia / hugepages bebas). Jadi false begitu ada nilai
     // eksplisit dari pool.cfg, env, atau CLI.
