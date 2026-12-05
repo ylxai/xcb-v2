@@ -41,6 +41,9 @@ public class MinerService extends Service {
     private final Object procLock = new Object();
     private Process process;
     private PowerManager.WakeLock wakeLock;
+    // Konfigurasi terakhir, untuk resume saat START_STICKY menghidupkan ulang
+    // service setelah sistem membunuhnya.
+    private static String lastPool, lastWallet, lastWorker, lastAlgo;
 
     public static boolean isRunning() {
         return running.get();
@@ -53,15 +56,36 @@ public class MinerService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        if (intent == null || running.get()) return START_STICKY;
+        if (running.get()) return START_STICKY;
 
-        final String pool = intent.getStringExtra(EXTRA_POOL);
-        final String wallet = intent.getStringExtra(EXTRA_WALLET);
-        final String worker = intent.getStringExtra(EXTRA_WORKER);
-        final String algo = intent.getStringExtra(EXTRA_ALGO);
-        if (pool == null || wallet == null) {
-            stopSelf();
-            return START_NOT_STICKY;
+        final String pool;
+        final String wallet;
+        final String worker;
+        final String algo;
+        if (intent == null) {
+            // Restart dari START_STICKY setelah sistem membunuh service: lanjutkan
+            // konfigurasi terakhir, jangan diam saja tanpa menambang.
+            if (lastPool == null) {
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+            pool = lastPool;
+            wallet = lastWallet;
+            worker = lastWorker;
+            algo = lastAlgo;
+        } else {
+            pool = intent.getStringExtra(EXTRA_POOL);
+            wallet = intent.getStringExtra(EXTRA_WALLET);
+            worker = intent.getStringExtra(EXTRA_WORKER);
+            algo = intent.getStringExtra(EXTRA_ALGO);
+            if (pool == null || wallet == null) {
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+            lastPool = pool;
+            lastWallet = wallet;
+            lastWorker = worker;
+            lastAlgo = algo;
         }
 
         startForeground(1, buildNotification("Mining " + algo + " …"));
@@ -76,6 +100,10 @@ public class MinerService extends Service {
 
     private void runMiner(String pool, String wallet, String worker, String algo) {
         try {
+            // Batasi pertumbuhan log: mulai dari kosong tiap sesi, jangan menumpuk
+            // selamanya di penyimpanan aplikasi.
+            //noinspection ResultOfMethodCallIgnored
+            new File(getFilesDir(), LOG_FILE).delete();
             File dir = extractBinaries();
             File bin = new File(dir, "xcb");
 

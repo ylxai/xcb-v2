@@ -30,7 +30,12 @@ if [ -z "$NDK" ] || [ ! -f "$NDK/build/cmake/android.toolchain.cmake" ]; then
     echo "NDK tidak ditemukan — set ANDROID_NDK_HOME" >&2
     exit 1
 fi
-TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/$(
+    case "$(uname -s)" in
+        Darwin) echo darwin-x86_64 ;;
+        *)      echo linux-x86_64 ;;
+    esac
+)"
 if [ ! -d "$TOOLCHAIN" ]; then
     echo "toolchain NDK tidak ditemukan: $TOOLCHAIN" >&2
     exit 1
