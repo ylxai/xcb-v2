@@ -1,0 +1,6 @@
+// Root build file. Versi AGP disamakan dengan yang sudah di-cache di Gradle
+// sandbox Limrun (8.13.2); versi lain tetap jalan tetapi mengunduh dependensinya
+// dulu.
+plugins {
+    id 'com.android.application' version '8.13.2' apply false
+}

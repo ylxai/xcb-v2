@@ -1,0 +1,17 @@
+#!/bin/sh
+# Peluncur Gradle wrapper minimal: meneruskan ke gradle-wrapper.jar.
+# (Skrip resmi Gradle lebih panjang karena menangani Cygwin/MSYS; untuk Linux
+# build sandbox bentuk ini cukup dan tidak menebak-nebak.)
+set -eu
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+JAR="$DIR/gradle/wrapper/gradle-wrapper.jar"
+if [ ! -f "$JAR" ]; then
+    echo "gradle-wrapper.jar belum ada — jalankan 'gradle wrapper' di $DIR" >&2
+    exit 1
+fi
+if [ -n "${JAVA_HOME:-}" ]; then
+    JAVA="$JAVA_HOME/bin/java"
+else
+    JAVA=java
+fi
+exec "$JAVA" ${JAVA_OPTS:-} -classpath "$JAR" org.gradle.wrapper.GradleWrapperMain "$@"
