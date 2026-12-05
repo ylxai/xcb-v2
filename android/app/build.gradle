@@ -45,6 +45,11 @@ tasks.register('buildNative', Exec) {
     inputs.dir("${repoRoot}/src").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.dir("${repoRoot}/external").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("${repoRoot}/CMakeLists.txt")
+    // ABI, API level, dan skrip build-nya sendiri adalah input: ganti -PxcbAbi
+    // tanpa clean tidak boleh mengemas biner ABI lama.
+    inputs.property('xcbAbi', abi)
+    inputs.property('xcbApiLevel', apiLevel)
+    inputs.file("${repoRoot}/android/build-native.sh")
     outputs.dir(assetsDir)
 }
 

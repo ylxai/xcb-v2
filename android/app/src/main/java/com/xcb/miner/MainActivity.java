@@ -62,6 +62,22 @@ public class MainActivity extends Activity {
         handler.postDelayed(this::refreshLog, 500);
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Activity bisa di-recreate (rotasi/buka ulang) sementara service tetap
+        // jalan — jangan percaya flag lokal, baca status service.
+        setMining(MinerService.isRunning());
+    }
+
+    @Override
+    protected void onDestroy() {
+        // Hentikan polling: kalau tidak, callback terus mem-post dirinya sendiri
+        // dan menahan Activity lama beserta view-nya.
+        handler.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+
     private EditText addField(LinearLayout root, String label, String value, int inputType) {
         TextView tv = new TextView(this);
         tv.setText(label);

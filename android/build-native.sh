@@ -16,8 +16,8 @@ ABI=${1:?usage: build-native.sh <abi> <api-level> <assets-out-dir>}
 API=${2:?api level, mis. 28}
 OUT=${3:?direktori assets keluaran}
 
-APP_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-ROOT=$(CDPATH= cd -- "$APP_DIR/.." && pwd)
+APP_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+ROOT=$(CDPATH='' cd -- "$APP_DIR/.." && pwd)
 WORK="$ROOT/build-android/$ABI"
 
 # ---- NDK / SDK ---------------------------------------------------------

@@ -33,9 +33,18 @@ public class MinerService extends Service {
 
     private static final String CHANNEL_ID = "miner";
 
-    private final AtomicBoolean running = new AtomicBoolean(false);
+    // Static supaya Activity bisa membaca status sebenarnya setelah re-create.
+    private static final AtomicBoolean running = new AtomicBoolean(false);
+    // Menyelaraskan publikasi `process` dengan stopMining(): tanpa ini, Stop yang
+    // diketuk saat biner masih diekstrak akan meninggalkan proses yatim yang
+    // terus menambang tanpa foreground service.
+    private final Object procLock = new Object();
     private Process process;
     private PowerManager.WakeLock wakeLock;
+
+    public static boolean isRunning() {
+        return running.get();
+    }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -85,8 +94,16 @@ public class MinerService extends Service {
             pb.redirectErrorStream(true);
 
             appendLog("$ " + String.join(" ", pb.command()));
-            process = pb.start();
-            pumpOutput(process.getInputStream());
+            Process p;
+            synchronized (procLock) {
+                if (!running.get()) {
+                    appendLog("== start dibatalkan sebelum proses dibuat ==");
+                    return;
+                }
+                p = pb.start();
+                process = p;
+            }
+            pumpOutput(p.getInputStream());
         } catch (Exception e) {
             appendLog("ERROR: " + e);
             stopSelf();
@@ -135,10 +152,12 @@ public class MinerService extends Service {
 
     private void stopMining() {
         running.set(false);
-        if (process != null) {
-            process.destroy();
+        Process p;
+        synchronized (procLock) {
+            p = process;
             process = null;
         }
+        if (p != null) p.destroy();
         if (wakeLock != null && wakeLock.isHeld()) {
             wakeLock.release();
             wakeLock = null;
