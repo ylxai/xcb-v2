@@ -59,7 +59,12 @@ static int androidCpuQuota() {
     while (std::getline(cg, line)) {
         // cgroup v2: "0::/path" -> /sys/fs/cgroup<path>/cpu.max ("quota period").
         if (line.rfind("0::", 0) == 0) {
-            std::ifstream f("/sys/fs/cgroup" + line.substr(3) + "/cpu.max");
+            const std::string rel = line.substr(3);
+            // Di Android, /sys/fs/cgroup di-mount di cgroup root proses (cgroup
+            // namespace), jadi cpu.max ada di root mount — bukan di
+            // <mount><path> seperti di host biasa. Coba keduanya.
+            std::ifstream f("/sys/fs/cgroup" + rel + "/cpu.max");
+            if (!f.is_open()) f.open("/sys/fs/cgroup/cpu.max");
             // cpu.max tidak ada = controller cpu bukan di hierarki v2 ini;
             // lanjut cari baris v1 di bawah.
             if (!f.is_open()) continue;
