@@ -31,7 +31,7 @@ dan sempat basi. `docs/kb/` adalah satu tempat yang:
 | [operations/audit-remediation-plan.md](operations/audit-remediation-plan.md) | Plan remediasi audit 2026-12-03 (T1–T13) |
 | [operations/KESIMPULAN.md](operations/KESIMPULAN.md) | Checklist review final (pra-merge) tiap PR |
 | [runbooks/deploy.md](runbooks/deploy.md) | Deploy biner ke fleet |
-| [runbooks/fresh-vps.md](runbooks/fresh-vps.md) | VPS baru: clone → build → staging → `install.sh` → verifikasi |
+| [runbooks/fresh-vps.md](runbooks/fresh-vps.md) | VPS baru: `bootstrap.sh` satu perintah, atau manual clone → build → staging → `install.sh` → verifikasi |
 | [runbooks/coin-switch.md](runbooks/coin-switch.md) | Pindah XCB ↔ BLOZ |
 | [runbooks/rollback.md](runbooks/rollback.md) | Rollback biner dan config |
 | [runbooks/incident-found-zero.md](runbooks/incident-found-zero.md) | Miner jalan tapi 0 share |
