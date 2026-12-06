@@ -399,9 +399,21 @@ elif [ -f "$(dirname "$0")/ops/fleet/install.sh" ]; then
     HP_SRC="$(dirname "$0")/ops/fleet/install.sh"
     warn "sizing memakai salinan lokal install.sh (unduhan dari ${REF} gagal)"
 fi
+# Algo efektif untuk sizing: saat upgrade, config dipertahankan — baca ALGO
+# dari miner.env (aturan yang sama dengan EFF_ALGO di install.sh). Preview dan
+# keputusan --no-hugepages HARUS memakai algo yang benar-benar berjalan; kalau
+# tidak, penolakan user bisa dilanggar oleh installer (kasus: preview conn
+# bilang 0 halaman -> flag dilewati -> installer memasang 288 untuk randomy).
+EFF_ALGO=${ALGO:-conn}
+if [ -z "$ALGO" ] && [ -f /etc/sysd/miner.env ]; then
+    _cfg_algo=$(sed -n 's/^[[:space:]]*ALGO[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' /etc/sysd/miner.env | tail -n 1)
+    case "$_cfg_algo" in
+        randomy|conn|bloz|zcd) EFF_ALGO=$_cfg_algo ;;
+    esac
+fi
 HP_LINE=""
 if [ -n "$HP_SRC" ]; then
-    HP_LINE=$(sh "$HP_SRC" --print-hugepages --algo "${ALGO:-conn}" 2>/dev/null || true)
+    HP_LINE=$(sh "$HP_SRC" --print-hugepages --algo "$EFF_ALGO" 2>/dev/null || true)
 fi
 HP_PAGES=$(printf '%s' "$HP_LINE" | sed -n 's/^pages=\([0-9]*\).*/\1/p')
 HP_MODE=$(printf '%s' "$HP_LINE" | sed -n 's/.*mode=\([a-z]*\).*/\1/p')
@@ -426,6 +438,10 @@ fi
 ask "Pasang hugepages (${HP_PAGES} halaman = $((HP_PAGES * 2 / 1024)) GB)? ya/tidak" "$HP_DEF"
 HUGE=$REPLY_A
 case "$HUGE" in ya|tidak) ;; *) die "jawab ya atau tidak" ;; esac
+if [ "$HUGE" = "tidak" ] && [ "${HP_TOTAL:-0}" -gt 0 ]; then
+    warn "pool hugepages lama (${HP_TOTAL} halaman) tetap terpasang — bebaskan manual bila tidak dipakai:"
+    warn "  sudo sysctl -w vm.nr_hugepages=0"
+fi
 
 SERVICE=ya
 if [ "$INSTALL_MODE" != "upgrade" ]; then
@@ -593,10 +609,18 @@ else
     [ -n "$THREADS" ] && S2_ARGS+=(--threads "$THREADS")
     [ "$INSTALL_MODE" = "reconfigure" ] && S2_ARGS+=(--force)
 fi
-# --no-hugepages hanya saat sizing memang meminta halaman (HP_PAGES > 0):
-# bila sizing memilih 0, jangan beri flag — install.sh perlu menjalankan
-# cleanup pool hugepage yang tidak berguna (kasus upgrade dengan pool lama).
-if [ "$HUGE" = "tidak" ] && [ "$HP_PAGES" -gt 0 ]; then
+# --no-hugepages hanya saat sizing memang meminta halaman. Keputusan diambil
+# ulang dari sizing TERKINI (setelah build — RAM bisa berubah) dengan algo
+# efektif, supaya penolakan user tidak pernah dilanggar oleh perbedaan angka:
+# flag dikirim bila halaman akan dipasang; bila sizing 0, jangan beri flag —
+# install.sh perlu menjalankan cleanup pool hugepage yang tidak berguna
+# (kasus upgrade dengan pool lama).
+HP_NOW=$HP_PAGES
+if [ -f "${SRC_DIR}/ops/fleet/install.sh" ]; then
+    _hp_now=$(sh "${SRC_DIR}/ops/fleet/install.sh" --print-hugepages --algo "$EFF_ALGO" 2>/dev/null | sed -n 's/^pages=\([0-9]*\).*/\1/p')
+    [ -n "$_hp_now" ] && HP_NOW=$_hp_now
+fi
+if [ "$HUGE" = "tidak" ] && [ "$HP_NOW" -gt 0 ]; then
     S2_ARGS+=(--no-hugepages)
 fi
 [ "$DRY" -eq 1 ] && S2_ARGS+=(--dry-run)
