@@ -35,10 +35,11 @@ systemd-detect-virt                                   # kvm/none = bisa systemd
 ```
 
 **Memori (randomy).** Full mode butuh ~776 MB usable (dataset 264 MB + cache
-256 MB + overhead 256 MB); light mode ~256 MB. `install.sh` selalu meminta
-1200 hugepage (= 2,4 GB) untuk semua algo, jadi host di bawah 4 GB sebaiknya
-dipasang dengan `--no-hugepages` — miner tetap jalan di page 4K, 20–30% lebih
-lambat.
+256 MB + overhead 256 MB); light mode ~256 MB. `install.sh` meminta hugepage
+sesuai algo (randomy 288 halaman, bloz/conn/zcd 1200, light 128) dengan plafon
+RAM bebas — lihat angkanya lewat `./install.sh --print-hugepages --algo <a>`.
+Host yang RAM-nya tidak cukup jatuh ke tier berikutnya (full → light → tanpa
+hugepage) dan miner tetap jalan di page 4K, 20–30% lebih lambat.
 
 Catat `hostname` — itu nama worker default bila `--worker` tidak diberikan.
 
@@ -82,13 +83,18 @@ Kedua file harus ada; `libsyscache.so` disalin ke samping binary (RPATH
 mkdir -p ~/stage && cd ~/stage
 cp ~/xcb-v2/build/xcb ~/xcb-v2/build/libsyscache.so .
 cp ~/xcb-v2/ops/systemd/syscached.service .
-cp ~/xcb-v2/ops/fleet/install.sh .
-sha256sum xcb libsyscache.so > SHA256SUMS
+cp ~/xcb-v2/ops/fleet/install.sh ~/xcb-v2/ops/fleet/apply.sh .
+./xcb --version > VERSION
+sha256sum xcb libsyscache.so VERSION syscached.service install.sh apply.sh > SHA256SUMS
 ls -l
 ```
 
-Isi direktori: `xcb`, `libsyscache.so`, `SHA256SUMS`, `syscached.service`,
-`install.sh`.
+Isi direktori — **kontrak 6 file**: `xcb`, `libsyscache.so`, `VERSION`,
+`syscached.service`, `install.sh`, `apply.sh`, plus `SHA256SUMS` yang mencakup
+keenamnya (install.sh dan apply.sh dieksekusi sebagai root, jadi ikut
+terverifikasi). `apply.sh` **wajib** ada: install.sh mati cepat bila lupa
+disalin, dan ia yang dipasang sebagai `/usr/local/sbin/sysd-apply` — tool
+rollback/uninstall satu perintah.
 
 ### 6. Dry-run
 
@@ -115,9 +121,14 @@ Yang dikerjakan installer:
 - `/usr/local/sbin/sysd` (0750) + `libsyscache.so` (0640)
 - `/etc/sysd/miner.env` 0600: `ALGO`, `POOL`, `CONN_POOL`, `WALLET`, `WORKER`,
   `THREADS`
-- `/etc/sysctl.d/99-miner-hugepages.conf` + `sysctl --system`
-- unit `syscached.service` + hidepid, lalu `enable` + `restart`
-- backup `/root/sysd-backup-<stamp>` bila ada instalasi lama
+- `/etc/sysctl.d/99-miner-hugepages.conf` + penerapan **langsung** dua kunci
+  (`sysctl -w vm.nr_hugepages=… vm.max_map_count=262144`) dengan verifikasi —
+  bukan `sysctl --system` yang bisa abort di key milik image
+- unit `syscached.service` + hidepid, lalu `enable` + `restart` dengan assert
+  (MainPID baru, `is-active`, marker login + `Dataset siap` di journal)
+- `/usr/local/sbin/sysd-apply` — tool rollback/uninstall (dari `apply.sh`)
+- backup `/root/sysd-rollback-<stamp>` + manifest `files.list` bila ada
+  instalasi lama
 
 `--force` hanya perlu bila `/etc/sysd/miner.env` sudah ada. `--vacuum-journal`
 menghapus seluruh riwayat journald host itu — jangan dipakai tanpa alasan.
@@ -159,6 +170,13 @@ sudo ss -tnp | grep ':8008'                         # 1 ESTAB ke pool
 sudo systemctl show -p MainPID --value syscached    # = PID pemilik socket
 ```
 
+Rollback/uninstall satu perintah (dipasang dari `apply.sh`):
+
+```sh
+sudo /usr/local/sbin/sysd-apply rollback    # pulihkan dari /root/sysd-rollback-<stamp>
+sudo /usr/local/sbin/sysd-apply uninstall   # hapus instalasi (backup dibiarkan)
+```
+
 Pool-side: nama worker muncul setelah share pertama valid. Dari direktori mana
 pun:
 
@@ -173,73 +191,46 @@ yang dipakai fleet. `verify-bloz` butuh `--workers <FILE>` berisi satu **nama
 worker** per baris — bukan inventory SSH; format `WORKER|SSH_DESTINATION[|VIA]`
 hanya untuk `switch`/rollback. Counter `A` lokal bukan bukti kredit.
 
-## Kalau `sysctl --system` gagal
+## Kalau hugepages ditolak host
 
-Gejala:
+Sejak hardening installer, `install.sh` **tidak lagi** menjalankan
+`sysctl --system` (perintah itu mengevaluasi semua file sysctl milik image dan
+dulu mematikan instalasi pada key yang tidak dikenal — `net.core.default_qdisc`
+— atau EPERM `vm.mmap_min_addr` di container). Sekarang hanya dua kunci milik
+miner yang diterapkan langsung, dan kegagalannya hanya **peringatan**: instalasi
+lanjut, miner jalan di page 4K (HR −20–30%).
+
+Gejala di log installer:
 
 ```text
-sysctl: setting key "vm.mmap_min_addr": Operation not permitted
+[install] PERINGATAN: host menolak sysctl hugepages (container/EPERM) - dataset jatuh ke page 4K (HR -20-30%)
 ```
 
-Kunci itu **bukan** dari miner — `install.sh` hanya menulis `vm.nr_hugepages`
-dan `vm.max_map_count`. `vm.mmap_min_addr` berasal dari file sysctl milik image;
-temukan dengan:
+Untuk mendiagnosis kenapa (biasanya container LXC/OpenVZ/Docker — kunci
+`vm.mmap_min_addr` tidak di-namespace, root pun tidak bisa menulisnya):
 
 ```sh
+systemd-detect-virt
+sysctl vm.nr_hugepages vm.max_map_count
+free -g
 grep -rl mmap_min_addr /etc/sysctl.conf /etc/sysctl.d /run/sysctl.d \
   /usr/local/lib/sysctl.d /usr/lib/sysctl.d /lib/sysctl.d 2>/dev/null
 ```
 
-`install.sh` memakai `set -eu` dan baris `sysctl --system` tidak diberi
-`|| true`, jadi exit non-zero menghentikan skrip **di titik itu** — sebelum
-backup, binary, unit, dan `systemctl start`. Pada instalasi baru `miner.env`
-juga belum ditulis; pada migrasi, salinan `/etc/xcb/miner.env` bisa sudah
-terbentuk karena langkah itu berjalan lebih dulu.
+- `vm.nr_hugepages` = nilai yang diminta (mis. 1200/288) — hugepages terpasang,
+  tidak ada yang perlu dilakukan.
+- `vm.nr_hugepages` = 0 atau host menolak — miner tetap jalan di page 4K; untuk
+  full speed pakai VPS KVM. `--no-hugepages` hanya melewati blok sysctl
+  installer; miner tetap mendeteksi hugepages sendiri saat runtime, jadi
+  halaman yang tersisa dari run sebelumnya tetap dipakai.
 
-Tentukan dulu apakah instalasi selesai:
-
-```sh
-systemctl is-active syscached
-ls -l /usr/local/sbin/sysd /etc/sysd/miner.env
-sudo sha256sum /usr/local/sbin/sysd ~/stage/xcb   # harus sama
-systemctl show -p ExecMainStartTimestamp --value syscached
-sysctl vm.nr_hugepages vm.max_map_count
-systemd-detect-virt
-```
-
-- **Checksum sama, `sysd` dan `miner.env` ada, service `active`** — installer
-  selesai; pesan itu hanya noise dari file image. Pastikan saja
-  `vm.nr_hugepages` = 1200.
-- **Checksum beda, `sysd` tidak ada, atau service tidak aktif** — skrip
-  berhenti di langkah sysctl. Di host yang sedang upgrade, service lama tetap
-  `active` dan binary lama tetap ada; checksum di atas yang membedakannya.
-  Ulangi dengan `--no-hugepages --force`:
-
-  ```sh
-  sudo ./install.sh --algo randomy --pool de.catchthatrabbit.com:8008 \
-    --wallet <WALLET> --worker <NAMA> --threads 4 --no-hugepages --force
-  ```
-
-  `--force` perlu karena `miner.env` bisa sudah terbentuk sebelum kegagalan:
-  migrasi dari `/etc/xcb/miner.env` berjalan **sebelum** blok sysctl, dan
-  percobaan sebelumnya mungkin sudah menulisnya. Tanpa `--force`, penjaga
-  config keluar lebih dulu dan instalasi tidak pernah selesai.
-
-`--no-hugepages` hanya melewati blok sysctl installer; miner tetap mendeteksi
-hugepages sendiri saat runtime. File
-`/etc/sysctl.d/99-miner-hugepages.conf` sudah ditulis sebelum `sysctl --system`
-berjalan dan direktori `/etc` diproses lebih dulu, jadi hugepages biasanya
-sudah terpasang — pastikan lewat `sysctl vm.nr_hugepages`.
-
-EPERM pada `vm.mmap_min_addr` khas container (LXC/OpenVZ/Docker): kunci itu
-tidak di-namespace, sehingga root pun tidak bisa menulisnya, dan
-`vm.nr_hugepages` biasanya ikut tidak bisa diset. Di host seperti itu miner
-tetap jalan di page 4K — lebih lambat, bukan error. Untuk full speed, pakai
-VPS KVM.
+Config file `/etc/sysctl.d/99-miner-hugepages.conf` tetap ditulis (untuk boot
+berikutnya) walau penerapan runtime gagal.
 
 ## Jangan
 
-- Jangan menjalankan `install.sh` dari checkout; ia butuh staging 5 file.
+- Jangan menjalankan `install.sh` dari checkout; ia butuh staging 6 file
+  (lihat langkah 5).
 - Jangan memakai `--force` untuk "membersihkan" percobaan acak — pakai hanya
   saat `miner.env` memang sudah ada, termasuk retry setelah sysctl gagal.
 - Jangan menyalin wallet atau isi `miner.env` ke PR/issue.

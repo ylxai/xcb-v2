@@ -13,9 +13,9 @@
 | `/etc/systemd/system/syscached.service` | 0644 | unit legacy (satu profil) |
 | `/etc/systemd/system/syscached.service.d/10-hidepid.conf` | 0644 | `Wants`/`After` hidepid |
 | `/etc/systemd/system/sysd-proc-hidepid.service` | 0644 | remount `/proc` dengan `hidepid=2` |
-| `/etc/sysctl.d/99-miner-hugepages.conf` | 0644 | `vm.nr_hugepages=1200`, `vm.max_map_count=262144` |
-| `/root/sysd-backup-<stamp>` | 0700 | backup `install.sh` |
-| `/root/sysd-rollback-<stamp>` | 0700 | backup `deploy.sh` (binary + unit + config + hidepid) |
+| `/etc/sysctl.d/99-miner-hugepages.conf` | 0644 | `vm.nr_hugepages` sesuai algo (288/1200/128), `vm.max_map_count=262144` |
+| `/usr/local/sbin/sysd-apply` | 0750 root | tool rollback/uninstall (`apply.sh`); opsional bila payload tidak memuatnya |
+| `/root/sysd-rollback-<stamp>` | 0700 | backup `install.sh` **dan** `deploy.sh` (manifest `files.list`) |
 | `/root/xcb-switch-<stamp>` | 0700 | snapshot `coin-switch.sh` (config + state service) |
 
 Tidak ada wrapper shell dan tidak ada argumen di `ExecStart`. Wallet dibaca
@@ -57,9 +57,13 @@ Desain yang sudah ada di `main` tetapi belum dipasang di fleet:
 
 ## Hugepages dan hidepid
 
-- Installer menulis `vm.nr_hugepages=1200` dan `vm.max_map_count=262144`,
-  lalu `sysctl --system`. Di host yang punya `syscache-hugepages.service`,
-  drop-in `10-hugepages.conf` memastikan unit itu selesai sebelum miner.
+- Installer menulis `vm.nr_hugepages` **sesuai algo** (randomy 288,
+  bloz/conn/zcd 1200, light 128 — lihat `install.sh --print-hugepages`) dan
+  `vm.max_map_count=262144`, lalu menerapkannya **langsung** dengan
+  `sysctl -w` (bukan `sysctl --system` yang bisa abort di key milik image;
+  kegagalan hanya peringatan, miner lanjut di page 4K). Di host yang punya
+  `syscache-hugepages.service`, drop-in `10-hugepages.conf` memastikan unit
+  itu selesai sebelum miner.
 - `sysd-proc-hidepid.service` me-remount `/proc` dengan `hidepid=2`.
   Drop-in `Wants=`/`After=` membuat remount selesai sebelum `syscached`
   start. Tanpa ini, user non-root bisa melihat proses dan cmdline miner.
@@ -69,15 +73,23 @@ Desain yang sudah ada di `main` tetapi belum dipasang di fleet:
 ## Alur `install.sh`
 
 1. Validasi opsi, algo, dan arsitektur (`x86_64`, AVX2/AES sebagai
-   peringatan).
+   peringatan); preflight systemd (mati sebelum menulis apa pun kalau init
+   bukan systemd).
 2. Sumber file: direktori skrip (butuh `xcb`, `libsyscache.so`,
-   `SHA256SUMS`, `syscached.service`) atau tarball rilis `--version`.
-3. Verifikasi `sha256sum -c` sebelum menyentuh host.
+   `SHA256SUMS`, `syscached.service`, `apply.sh`) atau tarball rilis
+   `--version` (`apply.sh` opsional di jalur ini).
+3. Verifikasi `sha256sum -c` + gate konten (layout baru) sebelum menyentuh
+   host.
 4. Migrasi `/etc/xcb/miner.env` → `/etc/sysd/miner.env` bila yang baru belum
    ada; baris `XCB_TITLE` dibuang.
-5. Backup file lama ke `/root/sysd-backup-<stamp>`.
-6. Install binary 0750, library 0640, VERSION 0600, unit 0644.
-7. Tulis env 0600, unit hidepid + drop-in, `daemon-reload`, enable, restart.
+5. Backup file lama ke `/root/sysd-rollback-<stamp>` + manifest `files.list`
+   (termasuk `miner.env` dan `sysd-apply`).
+6. Install binary 0750, library 0640, VERSION 0600, `sysd-apply` 0750, unit
+   0644.
+7. Tulis env 0600, unit hidepid + drop-in, `daemon-reload`, enable, restart —
+   lalu assert (MainPID baru, `is-active`, marker journal; atau lewati marker
+   bila `LOG_LEVEL` menekan baris info). File layout lama dihapus setelah
+   restart terverifikasi.
 8. `--vacuum-journal` opsional menghapus **seluruh** riwayat journald host
    (entri lama bisa memuat wallet mentah). Default tidak dijalankan.
 

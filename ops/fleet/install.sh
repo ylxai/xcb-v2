@@ -31,11 +31,15 @@ OLD_HIDE_UNIT="/etc/systemd/system/xcb-proc-hidepid.service"
 HIDE_DROPIN="/etc/systemd/system/${SVC}.service.d/10-hidepid.conf"
 HUGE_UNIT="/etc/systemd/system/syscache-hugepages.service"
 SYSCTL_CONF="/etc/sysctl.d/99-miner-hugepages.conf"
-BACKUP_ROOT="/root/sysd-backup"
+# Backup memakai skema yang SAMA dengan apply.sh (/root/sysd-rollback-<stamp>
+# + manifest files.list) supaya `sysd-apply rollback` menemukan backup dari
+# installer ini juga.
+BACKUP_ROOT="/root/sysd-rollback"
 POOL=""
 
 TAG=""
 WALLET=""
+WALLET_FILE=""
 WORKER=""
 THREADS=""
 ALGO="conn"
@@ -43,6 +47,8 @@ FORCE=0
 DRY=0
 NO_HUGE=0
 VACUUM=0
+PRINT_HUGE=0
+HAVE_APPLY=0
 
 usage() {
     cat <<'EOF'
@@ -54,6 +60,8 @@ Sumber file:
 
 Konfigurasi miner:
   --wallet ADDR         alamat reward; wajib bila /etc/sysd/miner.env belum ada
+  --wallet-file FILE    baca alamat reward dari baris pertama FILE (0600) —
+                        dipakai wizard supaya wallet tidak tampil di ps
   --worker NAMA         nama worker (default: hostname)
   --algo ALGO           backend: randomy | conn | bloz | zcd (default: conn)
   --pool HOST:PORT      pool backend (default per algo: conn 17194,
@@ -63,6 +71,9 @@ Konfigurasi miner:
 
 Lainnya:
   --no-hugepages        jangan tulis sysctl hugepages
+  --print-hugepages     cetak hasil sizing hugepages untuk --algo lalu keluar
+                        (format: pages=<N> mode=<full|light|none>
+                        memavailable=<MB>; tanpa root, tanpa menulis apa pun)
   --force               timpa /etc/sysd/miner.env yang sudah ada
   --dry-run             cetak rencana tanpa mengubah apa pun
   --vacuum-journal      kosongkan riwayat journald (hapus SEMUA log di host;
@@ -85,11 +96,13 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --version)   [ $# -ge 2 ] || die "--version butuh nilai"; TAG="$2"; shift 2 ;;
         --wallet)    [ $# -ge 2 ] || die "--wallet butuh nilai"; WALLET="$2"; shift 2 ;;
+        --wallet-file) [ $# -ge 2 ] || die "--wallet-file butuh nilai"; WALLET_FILE="$2"; shift 2 ;;
         --worker)    [ $# -ge 2 ] || die "--worker butuh nilai"; WORKER="$2"; shift 2 ;;
         --pool)      [ $# -ge 2 ] || die "--pool butuh nilai"; POOL="$2"; shift 2 ;;
         --algo)      [ $# -ge 2 ] || die "--algo butuh nilai"; ALGO="$2"; shift 2 ;;
         --threads)   [ $# -ge 2 ] || die "--threads butuh nilai"; THREADS="$2"; shift 2 ;;
         --no-hugepages) NO_HUGE=1; shift ;;
+        --print-hugepages) PRINT_HUGE=1; shift ;;
         --force)     FORCE=1; shift ;;
         --dry-run)   DRY=1; shift ;;
         --vacuum-journal) VACUUM=1; shift ;;
@@ -98,14 +111,115 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-if [ "$DRY" -eq 0 ] && [ "$(id -u)" -ne 0 ]; then
-    die "jalankan sebagai root: sudo $0 ..."
+# Wallet dari file 0600 (jalur wizard): tidak terlihat di ps. --wallet dan
+# --wallet-file tidak boleh keduanya diberikan.
+if [ -n "$WALLET_FILE" ]; then
+    [ -n "$WALLET" ] && die "--wallet dan --wallet-file tidak boleh keduanya"
+    [ -f "$WALLET_FILE" ] || die "wallet file tidak ada: $WALLET_FILE"
+    WALLET=$(head -n 1 -- "$WALLET_FILE")
+    [ -n "$WALLET" ] || die "wallet file kosong: $WALLET_FILE"
+    _wf_mode=$(stat -c %a -- "$WALLET_FILE" 2>/dev/null || echo 777)
+    case "$_wf_mode" in
+        600|400) ;;
+        *) log "PERINGATAN: $WALLET_FILE mode ${_wf_mode} (seharusnya 0600)" ;;
+    esac
 fi
 
 case "$ALGO" in
     randomy|conn|bloz|zcd) ;;
     *) die "--algo tidak dikenal: $ALGO (pilihan: randomy, conn, bloz, zcd)" ;;
 esac
+
+# Sizing hugepages per algo — SATU sumber aturan untuk installer, setup2.sh,
+# dan preview wizard (dipanggil lewat --print-hugepages). Jangan duplikasi
+# angka ini di skrip lain supaya preview dan installer tidak bisa berbeda.
+# Angka pool: randomy full 288 halaman (dataset 264 + cache 256 MB = 520 MB ->
+# 260 halaman, spec 288), bloz/conn/zcd full 1200 (dataset 2080 + cache
+# 256 MB), light 128 (cache 256 MB), none 0. Tier: full -> light -> none.
+# Syarat tier full: miner HARUS benar-benar memilih mode full setelah pool
+# dibentuk — usable setelah reservasi >= dataset+cache+256MB (ambang
+# Config::autoDetect). Container -> none.
+hugepages_for() {
+    _hp_algo=$1
+    _hp_avail=$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo)
+    [ -n "$_hp_avail" ] || _hp_avail=$(awk '/^MemFree:/ {print int($2/1024)}' /proc/meminfo)
+    HP_AVAIL_MB=${_hp_avail:-0}
+    # _hp_need = ambang mode full milik miner ITU SENDIRI (Config::autoDetect:
+    # dataset + cache + overhead 256MB). Sizing harus menghormatinya, kalau
+    # tidak host 3,4-5 GB diberi pool 1200 halaman lalu miner tetap memilih
+    # LIGHT — 2,4 GB terbuang untuk mode yang sama lambatnya.
+    case "$_hp_algo" in
+        randomy) _hp_full=288;  _hp_need=776 ;;   # dataset 264 + cache 256 + 256
+        *)       _hp_full=1200; _hp_need=2592 ;; # dataset 2080 + cache 256 + 256
+    esac
+    _hp_light=128
+    HP_MODE=none
+    HP_PAGES=0
+    # Container: vm.nr_hugepages milik host kernel, biasanya EPERM. Cek exit
+    # code --container lebih lengkap daripada daftar nama (lxc-libvirt, rkt,
+    # proot, pouch, ... bisa lolos daftar).
+    if systemd-detect-virt --container -q 2>/dev/null; then
+        return 0
+    fi
+    _hp_virt=$(systemd-detect-virt 2>/dev/null || true)
+    case "$_hp_virt" in
+        lxc*|openvz|docker|podman|rkt|proot|pouch|container-other|wsl|systemd-nspawn)
+            return 0 ;;
+    esac
+    _hp_total=$(awk '/^HugePages_Total:/ {print $2}' /proc/meminfo)
+    _hp_total=${_hp_total:-0}
+    # usable SETELAH pool dibentuk = MemAvailable + halaman yang dilepas/ditahan
+    # pool saat ini. Halaman yang sudah dipesan tidak terhitung di
+    # MemAvailable, jadi rumus ini sekaligus menghitung ulang kasus reinstall
+    # (pool lama tidak menurunkan tier) dan kasus pool kebesaran (mengecil ke
+    # 128 justru membebaskan RAM untuk miner).
+    _hp_usable_full=$((HP_AVAIL_MB + 2 * (_hp_total - _hp_full)))
+    _hp_usable_light=$((HP_AVAIL_MB + 2 * (_hp_total - _hp_light)))
+    if [ "$_hp_usable_full" -ge "$_hp_need" ]; then
+        # Miner mode full + dataset di hugepages (terbaik).
+        HP_MODE=full
+        HP_PAGES=$_hp_full
+    elif [ "$_hp_usable_light" -ge 512 ]; then
+        # Full tidak mungkin: miner full di page 4K (cache di hugepages) atau
+        # miner LIGHT dengan cache di hugepages. 128 halaman cukup untuk cache.
+        HP_MODE=light
+        HP_PAGES=$_hp_light
+    fi
+    return 0
+}
+
+# Query murni: keluar SEBELUM cek root dan cek artefak — dipanggil wizard untuk
+# preview tanpa menyentuh host.
+if [ "$PRINT_HUGE" -eq 1 ]; then
+    hugepages_for "$ALGO"
+    printf 'pages=%s mode=%s memavailable=%s\n' "$HP_PAGES" "$HP_MODE" "$HP_AVAIL_MB"
+    exit 0
+fi
+
+if [ "$DRY" -eq 0 ] && [ "$(id -u)" -ne 0 ]; then
+    die "jalankan sebagai root: sudo $0 ..."
+fi
+
+# Satu instalasi per host: dua run yang tumpang tindih bisa berbagi direktori
+# backup yang sama (resolusi detik) dan saling menyilang manifest files.list,
+# sehingga rollback tidak lagi memulihkan satu keadaan yang utuh.
+if [ "$DRY" -eq 0 ] && command -v flock >/dev/null 2>&1; then
+    exec 9>/run/xcb-install.lock
+    flock -n 9 || die "instalasi lain sedang berjalan (lock /run/xcb-install.lock)"
+fi
+
+# Preflight systemd: install.sh memasang unit; host non-systemd (container/init
+# lain) akan mati di daemon-reload SETELAH file ditulis. Berhenti di sini,
+# sebelum ada pun yang disentuh. /run/systemd/system adalah penanda sd_booted()
+# dan tetap terbaca walau hidepid=2 menyembunyikan PID 1.
+if [ ! -d /run/systemd/system ]; then
+    if [ "$DRY" -eq 1 ]; then
+        log "PERINGATAN: systemd tidak berjalan sebagai init — instalasi nyata akan gagal di sini"
+    else
+        die "systemd tidak berjalan sebagai init (PID 1) — jalankan binary langsung, mis.:
+  ./xcb -a ${ALGO} -o <pool> -u <wallet>.<worker> --tls"
+    fi
+fi
 
 # Default pool per backend kalau --pool tidak diberikan. randomy tidak punya
 # default: pool XCB yang dipakai fleet berpindah-pindah (CatchThatRabbit,
@@ -172,12 +286,54 @@ if [ -n "$TAG" ]; then
     ( cd "$WORK" && sha256sum -c "${FILE}.sha256" ) || die "checksum tarball tidak cocok"
     tar -xzf "${WORK}/${FILE}" -C "$WORK"
     SRC="$WORK"
+    # Gate konten untuk jalur unduh: tolak payload layout lama SEBELUM binary
+    # dipasang (v1.0.0 memuat librandomx_v2.so dan pernah terpasang sebagai sysd
+    # sebelum gagal di langkah berikutnya). Gate berbasis ISI, bukan nomor versi
+    # — CMakeLists.txt hardcode PROJECT_VERSION 1.0.0, jadi nomor tag tidak
+    # mencerminkan isi binary.
+    [ -f "${SRC}/xcb" ] || die "payload tidak memuat xcb"
+    [ -f "${SRC}/libsyscache.so" ] || die "payload tidak memuat libsyscache.so (tarball layout lama?)"
+    [ ! -f "${SRC}/librandomx_v2.so" ] || die "payload memuat librandomx_v2.so — tarball layout lama tidak didukung; build dari source"
+    [ -f "${SRC}/SHA256SUMS" ] || die "payload tidak memuat SHA256SUMS"
+    ( cd "$SRC" && sha256sum -c SHA256SUMS ) || die "checksum isi tarball tidak cocok"
+    # VERSION vs tag = PERINGATAN saja: tanpa assert CI yang menjaga
+    # PROJECT_VERSION, gate fatal akan menolak build yang sebenarnya bagus.
+    if [ -f "${SRC}/VERSION" ]; then
+        VNUM=$(sed -n 's/^xcb \([^ ]*\).*/\1/p' "${SRC}/VERSION" | head -n 1)
+        WANT="${TAG#v}"
+        if [ -z "$VNUM" ]; then
+            log "PERINGATAN: format VERSION tidak dikenal: $(head -n 1 "${SRC}/VERSION")"
+        elif [ "$VNUM" != "$WANT" ]; then
+            log "PERINGATAN: VERSION ($VNUM) tidak cocok dengan tag ($WANT)"
+        fi
+    else
+        log "PERINGATAN: payload tanpa VERSION"
+    fi
+    # apply.sh OPSIONAL di jalur ini: tarball rilis 5-file tidak memuatnya.
+    if [ -f "${SRC}/apply.sh" ]; then
+        HAVE_APPLY=1
+    elif [ -f "${BIN_DIR}/sysd-apply" ]; then
+        # Jangan klaim "tidak dipasang" kalau host masih punya tool lama —
+        # laporkan apa adanya: ada, tapi tidak diperbarui payload ini.
+        log "PERINGATAN: apply.sh tidak ada di payload - tool rollback lama di"
+        log "PERINGATAN: ${BIN_DIR}/sysd-apply tetap terpasang (tidak diperbarui)"
+    else
+        log "PERINGATAN: apply.sh tidak ada di payload - tool rollback (sysd-apply)"
+        log "PERINGATAN: tidak dipasang; pemulihan hanya manual dari ${BACKUP_ROOT}-<stamp>"
+    fi
 else
     SRC=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
     [ -f "${SRC}/xcb" ] || die "xcb tidak ada di ${SRC}; pakai --version vX.Y.Z"
     [ -f "${SRC}/libsyscache.so" ] || die "libsyscache.so tidak ada di ${SRC}"
     [ -f "${SRC}/SHA256SUMS" ] || die "SHA256SUMS tidak ada di ${SRC}"
+    # apply.sh WAJIB di jalur staged (TAG kosong): mati cepat bila lupa disalin
+    # — janji "satu perintah rollback/uninstall" melekat pada setiap instalasi
+    # terdokumentasi. Aturan penempatannya: jangan pindahkan ke check shared
+    # :183 — mematikan `--version` pada tarball 5-file.
+    [ -f "${SRC}/apply.sh" ] || die "apply.sh tidak ada di ${SRC}; salin ops/fleet/apply.sh ke staging (lihat docs/kb/runbooks/fresh-vps.md)"
+    [ ! -f "${SRC}/librandomx_v2.so" ] || die "payload memuat librandomx_v2.so — layout lama tidak didukung"
     ( cd "$SRC" && sha256sum -c SHA256SUMS ) || die "checksum file tidak cocok"
+    HAVE_APPLY=1
 fi
 
 [ -f "${SRC}/syscached.service" ] || die "syscached.service tidak ada di ${SRC}; pakai tarball rilis"
@@ -210,44 +366,127 @@ if [ -z "$WORKER" ]; then
     WORKER=$(hostname -s 2>/dev/null || hostname)
 fi
 
+# Nilai di bawah ditulis ke /etc/sysd/miner.env lewat heredoc; baris baru di
+# dalamnya menyisipkan baris environment tambahan ke unit root. Tolak kontrol
+# (pola yang sama dengan setup2.sh) sebelum menulis.
+check_value() {
+    case "$2" in
+        *[[:cntrl:]]*) die "$1 mengandung karakter kontrol" ;;
+    esac
+}
+check_value wallet "$WALLET"
+check_value worker "$WORKER"
+check_value pool "$POOL"
+
+# Algo efektif untuk sizing hugepages: saat upgrade tanpa --wallet, config
+# DIPERTAHANKAN dan yang berjalan adalah ALGO dari miner.env — bukan default
+# CLI (conn). Sizing dengan algo yang salah bisa mengecilkan pool di bawah
+# kebutuhan dataset algo yang benar (mis. randomy 288 vs conn 1200).
+EFF_ALGO=$ALGO
+if [ -z "$WALLET" ] && [ -f "$CONF" ]; then
+    _cfg_algo=$(sed -n 's/^[[:space:]]*ALGO[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$CONF" | tail -n 1)
+    case "$_cfg_algo" in
+        randomy|conn|bloz|zcd)
+            EFF_ALGO=$_cfg_algo
+            [ "$EFF_ALGO" = "$ALGO" ] || log "algo dari ${CONF}: ${EFF_ALGO} (dipakai untuk sizing hugepages)" ;;
+    esac
+fi
+
 if [ "$NO_HUGE" -eq 0 ]; then
-    if [ "$DRY" -eq 1 ]; then
-        printf '[dry-run] tulis %s (vm.nr_hugepages=1200, vm.max_map_count=262144)\n' "$SYSCTL_CONF"
+    hugepages_for "$EFF_ALGO"
+    if [ "$HP_PAGES" -eq 0 ]; then
+        log "hugepages: dilewati (${HP_MODE}, RAM bebas ${HP_AVAIL_MB}MB) - dataset jatuh ke page 4K (HR -20-30%)"
+        # Permintaan hugepage instalasi lama jangan hidup lagi saat boot kalau
+        # sizing sekarang memilih 0 halaman.
+        if [ -f "$SYSCTL_CONF" ]; then
+            if [ "$DRY" -eq 1 ]; then
+                printf '[dry-run] hapus %s (sizing memilih 0 halaman)\n' "$SYSCTL_CONF"
+            else
+                rm -f "$SYSCTL_CONF"
+                if sysctl -q -w vm.nr_hugepages=0 2>/dev/null; then
+                    log "hugepages: konfigurasi lama dihapus; vm.nr_hugepages=0 (melepas SELURUH pool hugepages host - state global)"
+                else
+                    log "hugepages: konfigurasi lama dihapus; runtime pool tidak bisa direset (cek: sysctl vm.nr_hugepages)"
+                fi
+            fi
+        fi
+    elif [ "$DRY" -eq 1 ]; then
+        printf '[dry-run] tulis %s (vm.nr_hugepages=%s, vm.max_map_count=262144) lalu terapkan langsung\n' "$SYSCTL_CONF" "$HP_PAGES"
     else
-        printf 'vm.nr_hugepages=1200\nvm.max_map_count=262144\n' > "$SYSCTL_CONF"
-        sysctl --system >/dev/null
-        log "hugepages: $(awk '/^HugePages_Total:/ {print $2}' /proc/meminfo) halaman"
+        printf 'vm.nr_hugepages=%s\nvm.max_map_count=262144\n' "$HP_PAGES" > "$SYSCTL_CONF"
+        # Terapkan DUA kunci ini langsung. JANGAN kembali ke `sysctl --system`:
+        # perintah itu mengevaluasi SEMUA file sysctl milik image dan abort di
+        # bawah set -eu pada key yang tidak dikenal (net.core.default_qdisc)
+        # atau EPERM (vm.mmap_min_addr di container) - mematikan instalasi
+        # sebelum backup/binary/unit sempat jalan.
+        if sysctl -q -w "vm.nr_hugepages=${HP_PAGES}" 2>/dev/null &&
+           sysctl -q -w vm.max_map_count=262144 2>/dev/null; then
+            GOT=$(awk '/^HugePages_Total:/ {print $2}' /proc/meminfo)
+            if [ "$GOT" = "$HP_PAGES" ]; then
+                log "hugepages: ${GOT} halaman (${HP_MODE})"
+            else
+                log "PERINGATAN: hugepages terpasang ${GOT}/${HP_PAGES} - dataset jatuh ke page 4K (HR -20-30%)"
+            fi
+        else
+            log "PERINGATAN: host menolak sysctl hugepages (container/EPERM) - dataset jatuh ke page 4K (HR -20-30%)"
+        fi
     fi
 fi
 
 STAMP=$(date -u +%Y%m%d-%H%M%S)
 BACKUP="${BACKUP_ROOT}-${STAMP}"
+
+# backup_file SRC — salin ke $BACKUP dan catat di files.list dengan format yang
+# SAMA dengan apply.sh (backupfilename<TAB>tujuan<TAB>mode), supaya
+# `sysd-apply rollback` menemukan dan memulihkan backup dari installer ini juga.
+backup_file() {
+    _bf_src=$1
+    _bf_name=$(basename "$_bf_src")
+    if [ "$DRY" -eq 1 ]; then
+        printf '[dry-run] backup %s -> %s/%s + files.list\n' "$_bf_src" "$BACKUP" "$_bf_name"
+        return 0
+    fi
+    _bf_mode=$(stat -c %a -- "$_bf_src") || die "stat $_bf_src gagal"
+    run cp -a -- "$_bf_src" "${BACKUP}/${_bf_name}"
+    printf '%s\t%s\t%s\n' "$_bf_name" "$_bf_src" "$_bf_mode" >> "${BACKUP}/files.list"
+}
+
 NEED_BACKUP=0
-for f in "$BIN" "$LIB" "$UNIT" "$OLD_CONF" "$OLD_HIDE_UNIT" \
-         /usr/local/bin/xcb /usr/local/bin/librandomx_v2.so; do
+for f in "$BIN" "$LIB" "$UNIT" "$CONF" "$OLD_CONF" "$OLD_HIDE_UNIT" \
+         "${BIN_DIR}/sysd-apply" /usr/local/bin/xcb /usr/local/bin/librandomx_v2.so; do
     if [ -f "$f" ]; then NEED_BACKUP=1; fi
 done
 if [ "$NEED_BACKUP" -eq 1 ]; then
     # Backup di /root: file di /usr/local/bin masih bisa dibaca user lain dan
     # akan mengungkap binary lama.
     run install -d -m 0700 "$BACKUP"
-    for f in "$BIN" "$LIB" "$UNIT" "$OLD_HIDE_UNIT"; do
+    for f in "$BIN" "$LIB" "$UNIT" "$CONF" "$OLD_HIDE_UNIT" "${BIN_DIR}/sysd-apply"; do
         if [ -f "$f" ]; then
-            run cp -a "$f" "${BACKUP}/$(basename "$f")"
+            backup_file "$f"
         fi
     done
     for f in "$OLD_CONF" /usr/local/bin/xcb /usr/local/bin/librandomx_v2.so; do
         if [ -f "$f" ]; then
-            run cp -a "$f" "${BACKUP}/$(basename "$f").old"
+            # Nama file backup diberi akhiran .old; tujuan di manifest tetap
+            # path asli, jadi rollback mengembalikannya ke tempatnya.
+            _bf_base=$(basename "$f")
+            if [ "$DRY" -eq 1 ]; then
+                printf '[dry-run] backup %s -> %s/%s.old + files.list\n' "$f" "$BACKUP" "$_bf_base"
+            else
+                _bf_mode=$(stat -c %a -- "$f") || die "stat $f gagal"
+                run cp -a "$f" "${BACKUP}/${_bf_base}.old"
+                printf '%s\t%s\t%s\n' "${_bf_base}.old" "$f" "$_bf_mode" >> "${BACKUP}/files.list"
+            fi
         fi
     done
-    # Backup dari installer lama (xcb.bak-*) juga world-readable.
+    # Backup dari installer lama (xcb.bak-*) juga world-readable. Sengaja tidak
+    # masuk files.list: file sampah, rollback tidak boleh mengembalikannya.
     for f in /usr/local/bin/xcb.bak-* /usr/local/bin/librandomx_v2.so.bak-*; do
         if [ -e "$f" ]; then
             run mv "$f" "${BACKUP}/"
         fi
     done
-    log "backup: ${BACKUP}"
+    log "backup: ${BACKUP} (manifest files.list; rollback: sysd-apply rollback)"
 fi
 
 run install -d -m 0755 "$BIN_DIR"
@@ -258,12 +497,12 @@ run install -m 0640 "${SRC}/libsyscache.so" "$LIB"
 if [ -f "${SRC}/VERSION" ]; then
     run install -m 0600 "${SRC}/VERSION" "${BIN_DIR}/VERSION"
 fi
-
-# Layout lama: binary world-readable di /usr/local/bin. Setelah salinan baru
-# terpasang, file lama dihapus supaya tidak ada binary bernama xcb yang bisa
-# dibaca dan di-strings.
-if [ -f /usr/local/bin/xcb ]; then
-    run rm -f /usr/local/bin/xcb /usr/local/bin/librandomx_v2.so
+# Tool rollback/uninstall (apply.sh) dipasang ke path stabil: direktori payload
+# bisa dibersihkan (trap) setelah instalasi selesai, jadi tool rollback tidak
+# boleh hanya hidup di sana. Hanya dipasang bila ada di payload — jalur
+# --version dengan tarball 5-file tetap jalan (lihat peringatan di atas).
+if [ "$HAVE_APPLY" -eq 1 ]; then
+    run install -m 0750 "${SRC}/apply.sh" "${BIN_DIR}/sysd-apply"
 fi
 
 # Tidak ada wrapper: Config membaca ALGO/WORKER/THREADS/POOL/WALLET/CONN_POOL
@@ -351,14 +590,128 @@ if [ "$DRY" -eq 0 ]; then
     systemctl enable sysd-proc-hidepid.service >/dev/null 2>&1 || true
     systemctl start sysd-proc-hidepid.service || true
     systemctl enable "$SVC" >/dev/null 2>&1 || true
-    systemctl restart "$SVC"
-    sleep 5
-    log "status: $(systemctl is-active "$SVC")"
+
+    OLD_PID=$(systemctl show -p MainPID --value "$SVC" 2>/dev/null || echo 0)
+    case "$OLD_PID" in ''|*[!0-9]*) OLD_PID=0 ;; esac
+
+    # Hint rollback DICETAK SEBELUM restart: kalau restart gagal, set -e
+    # berhenti tepat di bawah dan pesan ini yang menuntun pemulihan.
+    if [ "$HAVE_APPLY" -eq 1 ]; then
+        log "rollback: ${BIN_DIR}/sysd-apply rollback (atau ${BIN_DIR}/sysd-apply uninstall)"
+    elif [ -d "$BACKUP" ]; then
+        log "rollback manual dari ${BACKUP}: kembalikan sysd, libsyscache.so, syscached.service lalu systemctl daemon-reload && systemctl restart ${SVC}"
+    fi
+
+    START_TS=$(date +%s)
+    # Hint rollback untuk pesan gagal: instalasi TANPA backup (host baru) tidak
+    # punya keadaan lama untuk dipulihkan — uninstall adalah rollback yang jujur.
+    if [ -d "$BACKUP" ]; then
+        ROLLBACK_HINT="${BIN_DIR}/sysd-apply rollback (backup ${BACKUP})"
+    else
+        ROLLBACK_HINT="${BIN_DIR}/sysd-apply uninstall (instalasi baru - tidak ada backup untuk dipulihkan)"
+    fi
+    systemctl restart "$SVC" || die "restart ${SVC} gagal - cek journalctl -u ${SVC} -n 30; rollback: ${ROLLBACK_HINT}"
+
+    # Assert restart: MainPID BARU + is-active + jendela journal bersih (marker
+    # login + Dataset siap dari proses baru, tanpa baris crash-loop). NRestarts
+    # hanya informasional — semantik counter di sekitar restart manual berbeda
+    # antara systemd 249/255, jangan jadikan kriteria.
+    sleep 2
+    ACTIVE=$(systemctl is-active "$SVC" 2>/dev/null || true)
+    NEW_PID=$(systemctl show -p MainPID --value "$SVC" 2>/dev/null || echo 0)
+    case "$NEW_PID" in ''|*[!0-9]*) NEW_PID=0 ;; esac
+    log "NRestarts: $(systemctl show -p NRestarts --value "$SVC" 2>/dev/null || echo '?') (informasional)"
+    ASSERT_FAIL=""
+    [ "$ACTIVE" = "active" ] || ASSERT_FAIL="${ASSERT_FAIL}; service ${ACTIVE:-?}"
+    if [ "$NEW_PID" -eq 0 ]; then
+        ASSERT_FAIL="${ASSERT_FAIL}; MainPID 0"
+    elif [ "$OLD_PID" -gt 0 ] && [ "$NEW_PID" = "$OLD_PID" ]; then
+        ASSERT_FAIL="${ASSERT_FAIL}; MainPID tidak berubah (${NEW_PID}) — service tidak benar-benar restart"
+    fi
+
+    # Marker readiness (login + 'Dataset siap') dicetak lewat lg::info — tidak
+    # akan muncul sama sekali kalau config yang DIPERTAHANKAN menekan level
+    # info (LOG_LEVEL=warn/error di miner.env). Cek efektifnya dulu: upgrade
+    # yang sehat jangan sampai menunggu 120 detik lalu dilaporkan gagal karena
+    # marker yang memang tidak akan pernah tercetak.
+    SKIP_MARKERS=0
+    _lv=$(sed -n 's/^[[:space:]]*LOG_LEVEL[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$CONF" 2>/dev/null | tail -n 1)
+    case "$_lv" in
+        warn|error)
+            SKIP_MARKERS=1
+            log "PERINGATAN: LOG_LEVEL=${_lv} di ${CONF} menekan baris info -"
+            log "PERINGATAN: marker login/Dataset siap tidak diverifikasi (cek journal manual)" ;;
+    esac
+
+    # Poll jendela journal sampai DUA marker lengkap atau batas habis. Marker
+    # dicek dari proses BARU (_PID) supaya baris proses lama yang berhenti saat
+    # restart tidak dihitung sebagai bukti. Jangan break pada 'Dataset siap'
+    # saja: untuk randomy dataset diinisialisasi SEBELUM login pool, jadi
+    # assert login akan gagal padahal login sedang dalam perjalanan.
+    if [ "$SKIP_MARKERS" -eq 1 ]; then
+        DEADLINE=$(( $(date +%s) + 20 ))
+    else
+        DEADLINE=$(( $(date +%s) + 120 ))
+    fi
+    J=""
+    JPID=""
+    while :; do
+        J=$(journalctl -u "$SVC" --since "@$START_TS" --no-pager -o cat 2>/dev/null || true)
+        JPID=$(journalctl -u "$SVC" _PID="$NEW_PID" --since "@$START_TS" --no-pager -o cat 2>/dev/null || true)
+        # Sapuan crash hanya untuk segmen SETELAH "Started" instance baru —
+        # baris crash-loop instance LAMA yang mati saat restart (alasan umum
+        # mengulang instalasi) tidak boleh menjatuhkan verifikasi instance baru.
+        JSCAN=$(printf '%s\n' "$J" | awk '{ if ($0 ~ /^Started /) n = NR; lines[NR] = $0 } END { s = (n ? n : 1); for (i = s; i <= NR; i++) print lines[i] }')
+        if [ "$SKIP_MARKERS" -eq 0 ] &&
+           printf '%s\n' "$JPID" | grep -qiE 'authorized as|login pool ok|pool login ok|mining solo' &&
+           printf '%s\n' "$JPID" | grep -q 'Dataset siap'; then
+            break
+        fi
+        if printf '%s\n' "$JSCAN" | grep -qE 'Failed to start|Failed with result|start-limit|Scheduled restart job'; then break; fi
+        [ "$(date +%s)" -ge "$DEADLINE" ] && break
+        sleep 3
+    done
+    if printf '%s\n' "$JSCAN" | grep -qE 'Failed to start|Failed with result|start-limit|Scheduled restart job'; then
+        ASSERT_FAIL="${ASSERT_FAIL}; journal: proses gagal/crash-loop"
+    fi
+    if [ "$SKIP_MARKERS" -eq 0 ]; then
+        JPID=$(journalctl -u "$SVC" _PID="$NEW_PID" --since "@$START_TS" --no-pager -o cat 2>/dev/null || true)
+        # 'mining solo' = jalur solo CONN (ConnMiner) yang tidak pernah
+        # melakukan login pool — kesiapannya diwakili baris itu.
+        printf '%s\n' "$JPID" | grep -qiE 'authorized as|login pool ok|pool login ok|mining solo' ||
+            ASSERT_FAIL="${ASSERT_FAIL}; marker login tidak muncul"
+        printf '%s\n' "$JPID" | grep -q 'Dataset siap' ||
+            ASSERT_FAIL="${ASSERT_FAIL}; marker Dataset siap tidak muncul"
+    fi
+
+    if [ -n "$ASSERT_FAIL" ]; then
+        printf '%s\n' "--- journal ${SVC} (jendela verifikasi) ---" >&2
+        printf '%s\n' "$J" | tail -n 20 >&2
+        die "verifikasi restart gagal:${ASSERT_FAIL#;} - rollback: ${ROLLBACK_HINT}"
+    fi
+    if [ "$SKIP_MARKERS" -eq 1 ]; then
+        log "verifikasi: MainPID ${OLD_PID}->${NEW_PID}, active (marker dilewati, LOG_LEVEL=${_lv})"
+    else
+        log "verifikasi: MainPID ${OLD_PID}->${NEW_PID}, active, marker login + Dataset siap OK"
+    fi
+
+    # Layout lama: binary world-readable di /usr/local/bin — dihapus hanya
+    # SETELAH restart terverifikasi, supaya kegagalan di tengah tidak
+    # meninggalkan unit lama tanpa binary (jendela rusak yang dulu ada karena
+    # penghapusan sebelum daemon-reload/restart).
+    if [ -f /usr/local/bin/xcb ]; then
+        rm -f /usr/local/bin/xcb /usr/local/bin/librandomx_v2.so
+        log "layout lama dihapus: /usr/local/bin/xcb (+ librandomx_v2.so)"
+    fi
+
+    log "status: ${ACTIVE}"
     log "cek log: journalctl -u ${SVC} -n 30 --no-pager"
     log "cek proses: ps -eo pid,ppid,comm,args | grep -E '[s]ysd'"
     log "cek hidepid: grep ' /proc ' /proc/mounts | grep -o 'hidepid=[a-z0-9]*'"
-    if [ -d "$BACKUP" ]; then
-        log "rollback: lihat ${BACKUP} — kembalikan sysd, libsyscache.so, syscached.service lalu systemctl daemon-reload && systemctl restart ${SVC}"
+    if [ "$HAVE_APPLY" -eq 1 ]; then
+        log "rollback/uninstall: ${BIN_DIR}/sysd-apply rollback | ${BIN_DIR}/sysd-apply uninstall (backup ${BACKUP})"
+    else
+        log "tool rollback TIDAK terpasang (payload tanpa apply.sh) — pemulihan manual dari ${BACKUP}"
     fi
     if [ "$VACUUM" -eq 1 ]; then
         log "PERINGATAN: --vacuum-journal menghapus SEMUA riwayat journald di"
