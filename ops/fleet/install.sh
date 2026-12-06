@@ -133,45 +133,55 @@ esac
 # Sizing hugepages per algo — SATU sumber aturan untuk installer, setup2.sh,
 # dan preview wizard (dipanggil lewat --print-hugepages). Jangan duplikasi
 # angka ini di skrip lain supaya preview dan installer tidak bisa berbeda.
-# Angka: randomy full 288 halaman (dataset 264 + cache 256 MB = 520 MB ->
+# Angka pool: randomy full 288 halaman (dataset 264 + cache 256 MB = 520 MB ->
 # 260 halaman, spec 288), bloz/conn/zcd full 1200 (dataset 2080 + cache
-# 256 MB), light 128 (cache 256 MB), none 0. Tier: full -> light -> none;
-# cap MemAvailable >= reserved + 1024 MB; container -> none.
+# 256 MB), light 128 (cache 256 MB), none 0. Tier: full -> light -> none.
+# Syarat tier full: miner HARUS benar-benar memilih mode full setelah pool
+# dibentuk — usable setelah reservasi >= dataset+cache+256MB (ambang
+# Config::autoDetect). Container -> none.
 hugepages_for() {
     _hp_algo=$1
     _hp_avail=$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo)
     [ -n "$_hp_avail" ] || _hp_avail=$(awk '/^MemFree:/ {print int($2/1024)}' /proc/meminfo)
     HP_AVAIL_MB=${_hp_avail:-0}
+    # _hp_need = ambang mode full milik miner ITU SENDIRI (Config::autoDetect:
+    # dataset + cache + overhead 256MB). Sizing harus menghormatinya, kalau
+    # tidak host 3,4-5 GB diberi pool 1200 halaman lalu miner tetap memilih
+    # LIGHT — 2,4 GB terbuang untuk mode yang sama lambatnya.
     case "$_hp_algo" in
-        randomy) _hp_full=288 ;;
-        *)       _hp_full=1200 ;;
+        randomy) _hp_full=288;  _hp_need=776 ;;   # dataset 264 + cache 256 + 256
+        *)       _hp_full=1200; _hp_need=2592 ;; # dataset 2080 + cache 256 + 256
     esac
     _hp_light=128
     HP_MODE=none
     HP_PAGES=0
+    # Container: vm.nr_hugepages milik host kernel, biasanya EPERM. Cek exit
+    # code --container lebih lengkap daripada daftar nama (lxc-libvirt, rkt,
+    # proot, pouch, ... bisa lolos daftar).
+    if systemd-detect-virt --container -q 2>/dev/null; then
+        return 0
+    fi
     _hp_virt=$(systemd-detect-virt 2>/dev/null || true)
     case "$_hp_virt" in
-        lxc|openvz|docker|podman|container-other|wsl|systemd-nspawn)
-            # Container: vm.nr_hugepages milik host kernel, biasanya EPERM.
+        lxc*|openvz|docker|podman|rkt|proot|pouch|container-other|wsl|systemd-nspawn)
             return 0 ;;
     esac
-    # Halaman hugepage yang SUDAH dipesan host tidak terhitung di
-    # MemAvailable. Saat reinstall, pool lama masih terpasang — kalau tidak
-    # dikreditkan, sizing melihat RAM bebas kecil, menurunkan tier, lalu
-    # sysctl justru mengecilkan pool yang sudah cukup.
     _hp_total=$(awk '/^HugePages_Total:/ {print $2}' /proc/meminfo)
-    _hp_free=$(awk '/^HugePages_Free:/ {print $2}' /proc/meminfo)
     _hp_total=${_hp_total:-0}
-    _hp_free=${_hp_free:-0}
-    _hp_eff=$((HP_AVAIL_MB + _hp_free * 2))
-    if [ "$_hp_total" -ge "$_hp_full" ]; then
-        # Pool lama sudah cukup untuk mode full — pertahankan ukuran itu.
+    # usable SETELAH pool dibentuk = MemAvailable + halaman yang dilepas/ditahan
+    # pool saat ini. Halaman yang sudah dipesan tidak terhitung di
+    # MemAvailable, jadi rumus ini sekaligus menghitung ulang kasus reinstall
+    # (pool lama tidak menurunkan tier) dan kasus pool kebesaran (mengecil ke
+    # 128 justru membebaskan RAM untuk miner).
+    _hp_usable_full=$((HP_AVAIL_MB + 2 * (_hp_total - _hp_full)))
+    _hp_usable_light=$((HP_AVAIL_MB + 2 * (_hp_total - _hp_light)))
+    if [ "$_hp_usable_full" -ge "$_hp_need" ]; then
+        # Miner mode full + dataset di hugepages (terbaik).
         HP_MODE=full
         HP_PAGES=$_hp_full
-    elif [ "$_hp_eff" -ge $((_hp_full * 2 + 1024)) ]; then
-        HP_MODE=full
-        HP_PAGES=$_hp_full
-    elif [ "$_hp_total" -ge "$_hp_light" ] || [ "$_hp_eff" -ge $((_hp_light * 2 + 1024)) ]; then
+    elif [ "$_hp_usable_light" -ge 512 ]; then
+        # Full tidak mungkin: miner full di page 4K (cache di hugepages) atau
+        # miner LIGHT dengan cache di hugepages. 128 halaman cukup untuk cache.
         HP_MODE=light
         HP_PAGES=$_hp_light
     fi
@@ -188,6 +198,14 @@ fi
 
 if [ "$DRY" -eq 0 ] && [ "$(id -u)" -ne 0 ]; then
     die "jalankan sebagai root: sudo $0 ..."
+fi
+
+# Satu instalasi per host: dua run yang tumpang tindih bisa berbagi direktori
+# backup yang sama (resolusi detik) dan saling menyilang manifest files.list,
+# sehingga rollback tidak lagi memulihkan satu keadaan yang utuh.
+if [ "$DRY" -eq 0 ] && command -v flock >/dev/null 2>&1; then
+    exec 9>/run/xcb-install.lock
+    flock -n 9 || die "instalasi lain sedang berjalan (lock /run/xcb-install.lock)"
 fi
 
 # Preflight systemd: install.sh memasang unit; host non-systemd (container/init
@@ -294,8 +312,13 @@ if [ -n "$TAG" ]; then
     # apply.sh OPSIONAL di jalur ini: tarball rilis 5-file tidak memuatnya.
     if [ -f "${SRC}/apply.sh" ]; then
         HAVE_APPLY=1
+    elif [ -f "${BIN_DIR}/sysd-apply" ]; then
+        # Jangan klaim "tidak dipasang" kalau host masih punya tool lama —
+        # laporkan apa adanya: ada, tapi tidak diperbarui payload ini.
+        log "PERINGATAN: apply.sh tidak ada di payload - tool rollback lama di"
+        log "PERINGATAN: ${BIN_DIR}/sysd-apply tetap terpasang (tidak diperbarui)"
     else
-        log "PERINGATAN: apply.sh tidak ada di payload — tool rollback (sysd-apply)"
+        log "PERINGATAN: apply.sh tidak ada di payload - tool rollback (sysd-apply)"
         log "PERINGATAN: tidak dipasang; pemulihan hanya manual dari ${BACKUP_ROOT}-<stamp>"
     fi
 else
@@ -359,6 +382,20 @@ if [ "$NO_HUGE" -eq 0 ]; then
     hugepages_for "$ALGO"
     if [ "$HP_PAGES" -eq 0 ]; then
         log "hugepages: dilewati (${HP_MODE}, RAM bebas ${HP_AVAIL_MB}MB) - dataset jatuh ke page 4K (HR -20-30%)"
+        # Permintaan hugepage instalasi lama jangan hidup lagi saat boot kalau
+        # sizing sekarang memilih 0 halaman.
+        if [ -f "$SYSCTL_CONF" ]; then
+            if [ "$DRY" -eq 1 ]; then
+                printf '[dry-run] hapus %s (sizing memilih 0 halaman)\n' "$SYSCTL_CONF"
+            else
+                rm -f "$SYSCTL_CONF"
+                if sysctl -q -w vm.nr_hugepages=0 2>/dev/null; then
+                    log "hugepages: konfigurasi lama dihapus; vm.nr_hugepages=0 (melepas SELURUH pool hugepages host - state global)"
+                else
+                    log "hugepages: konfigurasi lama dihapus; runtime pool tidak bisa direset (cek: sysctl vm.nr_hugepages)"
+                fi
+            fi
+        fi
     elif [ "$DRY" -eq 1 ]; then
         printf '[dry-run] tulis %s (vm.nr_hugepages=%s, vm.max_map_count=262144) lalu terapkan langsung\n' "$SYSCTL_CONF" "$HP_PAGES"
     else
@@ -552,7 +589,14 @@ if [ "$DRY" -eq 0 ]; then
     fi
 
     START_TS=$(date +%s)
-    systemctl restart "$SVC" || die "restart ${SVC} gagal — cek journalctl -u ${SVC} -n 30; rollback: ${BIN_DIR}/sysd-apply rollback"
+    # Hint rollback untuk pesan gagal: instalasi TANPA backup (host baru) tidak
+    # punya keadaan lama untuk dipulihkan — uninstall adalah rollback yang jujur.
+    if [ -d "$BACKUP" ]; then
+        ROLLBACK_HINT="${BIN_DIR}/sysd-apply rollback (backup ${BACKUP})"
+    else
+        ROLLBACK_HINT="${BIN_DIR}/sysd-apply uninstall (instalasi baru - tidak ada backup untuk dipulihkan)"
+    fi
+    systemctl restart "$SVC" || die "restart ${SVC} gagal - cek journalctl -u ${SVC} -n 30; rollback: ${ROLLBACK_HINT}"
 
     # Assert restart: MainPID BARU + is-active + jendela journal bersih (marker
     # login + Dataset siap dari proses baru, tanpa baris crash-loop). NRestarts
@@ -600,16 +644,20 @@ if [ "$DRY" -eq 0 ]; then
     while :; do
         J=$(journalctl -u "$SVC" --since "@$START_TS" --no-pager -o cat 2>/dev/null || true)
         JPID=$(journalctl -u "$SVC" _PID="$NEW_PID" --since "@$START_TS" --no-pager -o cat 2>/dev/null || true)
+        # Sapuan crash hanya untuk segmen SETELAH "Started" instance baru —
+        # baris crash-loop instance LAMA yang mati saat restart (alasan umum
+        # mengulang instalasi) tidak boleh menjatuhkan verifikasi instance baru.
+        JSCAN=$(printf '%s\n' "$J" | awk '{ if ($0 ~ /^Started /) n = NR; lines[NR] = $0 } END { s = (n ? n : 1); for (i = s; i <= NR; i++) print lines[i] }')
         if [ "$SKIP_MARKERS" -eq 0 ] &&
            printf '%s\n' "$JPID" | grep -qiE 'authorized as|login pool ok|pool login ok' &&
            printf '%s\n' "$JPID" | grep -q 'Dataset siap'; then
             break
         fi
-        if printf '%s\n' "$J" | grep -qE 'Failed to start|Failed with result|start-limit|Scheduled restart job'; then break; fi
+        if printf '%s\n' "$JSCAN" | grep -qE 'Failed to start|Failed with result|start-limit|Scheduled restart job'; then break; fi
         [ "$(date +%s)" -ge "$DEADLINE" ] && break
         sleep 3
     done
-    if printf '%s\n' "$J" | grep -qE 'Failed to start|Failed with result|start-limit|Scheduled restart job'; then
+    if printf '%s\n' "$JSCAN" | grep -qE 'Failed to start|Failed with result|start-limit|Scheduled restart job'; then
         ASSERT_FAIL="${ASSERT_FAIL}; journal: proses gagal/crash-loop"
     fi
     if [ "$SKIP_MARKERS" -eq 0 ]; then
@@ -623,7 +671,7 @@ if [ "$DRY" -eq 0 ]; then
     if [ -n "$ASSERT_FAIL" ]; then
         printf '%s\n' "--- journal ${SVC} (jendela verifikasi) ---" >&2
         printf '%s\n' "$J" | tail -n 20 >&2
-        die "verifikasi restart gagal:${ASSERT_FAIL#;} — rollback: ${BIN_DIR}/sysd-apply rollback (backup ${BACKUP})"
+        die "verifikasi restart gagal:${ASSERT_FAIL#;} - rollback: ${ROLLBACK_HINT}"
     fi
     if [ "$SKIP_MARKERS" -eq 1 ]; then
         log "verifikasi: MainPID ${OLD_PID}->${NEW_PID}, active (marker dilewati, LOG_LEVEL=${_lv})"

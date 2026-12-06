@@ -111,6 +111,13 @@ cmd_rollback() {
     if [ -z "$stamp" ]; then
         stamp=$(newest_stamp) || die "tidak ada backup di $BACKUP_ROOT-<stamp>"
     fi
+    # Validasi format stamp (YYYYMMDD-HHMMSS): bd dibentuk dari stamp, jadi
+    # stamp adalah satu-satunya jalan traversal (mis. ../../tmp/evil yang akan
+    # membuat restore menulis ke path sembarangan sebagai root).
+    case "$stamp" in
+        [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+        *) die "format stamp tidak valid: '$stamp' (harus YYYYMMDD-HHMMSS)" ;;
+    esac
     bd="$BACKUP_ROOT-$stamp"
     run test -d "$bd" || die "backup $bd tidak ada"
     run test -f "$bd/files.list" || die "manifest $bd/files.list tidak ada"
@@ -131,6 +138,8 @@ cmd_rollback() {
     run systemctl start "$SVC" || true
     sleep 2
     say "restored=$stamp"
+    say "catatan: state sysctl hugepages dan remount hidepid TIDAK dikembalikan"
+    say "        (rollback memulihkan file dari manifest; cek sysctl vm.nr_hugepages)"
     # BIN setelah rollback bisa berupa wrapper lama (tanpa --version) —
     # jatuh ke binary asli bila ada.
     ver=$(bin_version "$BIN" || true)
@@ -147,7 +156,13 @@ cmd_uninstall() {
     run systemctl stop "$SVC" 2>/dev/null || true
     run systemctl disable "$SVC" 2>/dev/null || true
     run systemctl disable "$HIDE_UNIT" 2>/dev/null || true
-    run rm -f -- "$BIN" "$LIB" "$UNIT" "$HIDE_UNIT" "$HIDE_DROPIN" "$CONF" "$SYSCTL_CONF" || ok=0
+    # Unit legacy jangan hanya dihapus filenya: kalau masih enabled, symlink
+    # enable-nya ditinggal rusak dan boot memunculkan unit-not-found. Unit
+    # hugepage legacy juga harus dimatikan — kalau tidak, ia mengalokasikan
+    # ulang pool hugepages saat boot berikutnya.
+    run systemctl disable --now xcb-proc-hidepid.service 2>/dev/null || true
+    run systemctl disable --now syscache-hugepages.service 2>/dev/null || true
+    run rm -f -- "$BIN" "$LIB" "$UNIT" "$HIDE_UNIT" "$HIDE_DROPIN" "$CONF" "$SYSCTL_CONF" "$HUGE_UNIT" || ok=0
     run rm -f -- "$OLD_BIN" "$OLD_LIB" "$OLD_CONF" "$OLD_HIDE_UNIT" || ok=0
     run rmdir -- "$CONF_DIR" 2>/dev/null || true
     run rmdir -- "$(dirname "$OLD_CONF")" 2>/dev/null || true
@@ -161,6 +176,7 @@ cmd_uninstall() {
         say "vm.nr_hugepages tidak bisa direset (container/EPERM) — cek manual: sysctl vm.nr_hugepages"
     fi
     say "backup dibiarkan di ${BACKUP_ROOT}-<stamp> (tidak dihapus)"
+    say "catatan: remount hidepid /proc tetap aktif sampai reboot (state live)"
     say "catatan: entri journal lama bisa memuat wallet mentah — pertimbangkan"
     say "        journalctl --rotate && journalctl --vacuum-time=1s secara manual"
     # Hapus salinan tool yang terpasang paling akhir (dirinya sendiri).

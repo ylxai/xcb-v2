@@ -17,6 +17,9 @@
 #
 # Skrip ini TIDAK membangun ulang. Kalau build/ belum ada, jalankan ./setup.sh.
 set -euo pipefail
+# Path relatif (mis. --wallet-file) harus diukur dari direktori PEMANGGIL —
+# simpan sebelum pindah ke direktori skrip.
+CALLER_PWD=$PWD
 cd "$(dirname "$0")"
 
 RED=$'\033[0;31m'; GREEN=$'\033[0;32m'; YELLOW=$'\033[0;33m'; CYAN=$'\033[0;36m'; NC=$'\033[0m'
@@ -43,7 +46,8 @@ usage() {
     cat <<'EOF'
 Usage: sudo ./setup2.sh --wallet ADDR [opsi]
 
-  --wallet ADDR       alamat reward (wajib untuk instalasi baru)
+  --wallet ADDR       alamat reward (wajib untuk instalasi baru); TAMPIL di ps
+                      sampai setup2 keluar — lebih aman --wallet-file
   --wallet-file FILE  baca alamat reward dari baris pertama FILE (0600);
                       dipakai wizard supaya wallet tidak tampil di ps
   --worker NAMA       nama worker (default: hostname)
@@ -96,9 +100,21 @@ check_value() {
 }
 if [ -n "$WALLET_FILE" ]; then
     [ -n "$WALLET" ] && die "--wallet dan --wallet-file tidak boleh keduanya"
+    case "$WALLET_FILE" in
+        /*) ;;
+        *) WALLET_FILE="${CALLER_PWD}/${WALLET_FILE}" ;;
+    esac
     [ -f "$WALLET_FILE" ] || die "wallet file tidak ada: $WALLET_FILE"
+    _wf_mode=$(stat -c %a -- "$WALLET_FILE" 2>/dev/null || echo 777)
+    case "$_wf_mode" in
+        600|400) ;;
+        *) warn "wallet file mode ${_wf_mode} (seharusnya 0600 — bisa dibaca user lain)" ;;
+    esac
     WALLET=$(head -n 1 -- "$WALLET_FILE")
     [ -n "$WALLET" ] || die "wallet file kosong: $WALLET_FILE"
+elif [ -n "$WALLET" ]; then
+    warn "--wallet di argv terlihat di ps untuk semua user sampai setup2 keluar"
+    warn "(sebelum hidepid aktif) — sarankan --wallet-file untuk pemakaian berikutnya"
 fi
 check_value --wallet "$WALLET"
 check_value --worker "$WORKER"
@@ -221,6 +237,13 @@ SHA_APPL=$(sha256sum ops/fleet/apply.sh | awk '{print $1}')
 } > "$STAGE/SHA256SUMS"
 ( cd "$STAGE" && sha256sum -c SHA256SUMS >/dev/null ) || die "salinan artefak tidak cocok dengan SHA256SUMS"
 info "artefak: $(head -n 1 "$STAGE/VERSION") (sha256 xcb ${SHA_XCB})"
+
+# Ekspektasi hugepages diambil dari SATU sumber aturan (install.sh
+# --print-hugepages) DAN dihitung SEBELUM instalasi mengalokasikan halaman —
+# query yang sama setelah alokasi bisa melihat RAM bebas lebih kecil dan
+# menurunkan tier, sehingga verifikasi menuntut angka yang salah.
+EXP_HP=$(sh "$STAGE/install.sh" --print-hugepages --algo "${ALGO:-conn}" 2>/dev/null | sed -n 's/^pages=\([0-9]*\).*/\1/p')
+EXP_HP=${EXP_HP:-0}
 
 # --- 2. install.sh dari direktori stage ------------------------------------
 ARGS=()
@@ -368,10 +391,7 @@ HT=$(awk '/^HugePages_Total:/ {print $2}' /proc/meminfo)
 HT=${HT:-0}
 HF=$(awk '/^HugePages_Free:/ {print $2}' /proc/meminfo)
 HF=${HF:-0}
-# Ekspektasi diambil dari SATU sumber aturan (install.sh --print-hugepages)
-# supaya verifikasi ini tidak bisa berbeda dengan sizing installer.
-EXP_HP=$(sh "$STAGE/install.sh" --print-hugepages --algo "${ALGO:-conn}" 2>/dev/null | sed -n 's/^pages=\([0-9]*\).*/\1/p')
-EXP_HP=${EXP_HP:-0}
+# EXP_HP dihitung SEBELUM instalasi (lihat atas) — jangan query ulang di sini.
 if [ "$NO_HUGE" -eq 1 ] || [ "$EXP_HP" -eq 0 ]; then
     info "hugepages: tidak diharapkan (sizing ${EXP_HP} halaman) - $HT total / $HF free"
 elif [ "$HT" -ge "$EXP_HP" ]; then
