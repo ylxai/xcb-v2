@@ -241,8 +241,17 @@ info "artefak: $(head -n 1 "$STAGE/VERSION") (sha256 xcb ${SHA_XCB})"
 # Ekspektasi hugepages diambil dari SATU sumber aturan (install.sh
 # --print-hugepages) DAN dihitung SEBELUM instalasi mengalokasikan halaman —
 # query yang sama setelah alokasi bisa melihat RAM bebas lebih kecil dan
-# menurunkan tier, sehingga verifikasi menuntut angka yang salah.
-EXP_HP=$(sh "$STAGE/install.sh" --print-hugepages --algo "${ALGO:-conn}" 2>/dev/null | sed -n 's/^pages=\([0-9]*\).*/\1/p')
+# menurunkan tier, sehingga verifikasi menuntut angka yang salah. Algo
+# efektif: saat upgrade tanpa --wallet, config dipertahankan dan ALGO-nya
+# yang berjalan — bukan default conn.
+EFF_ALGO=${ALGO:-conn}
+if [ -z "$WALLET" ] && [ -f /etc/sysd/miner.env ]; then
+    _cfg_algo=$(sed -n 's/^[[:space:]]*ALGO[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' /etc/sysd/miner.env | tail -n 1)
+    case "$_cfg_algo" in
+        randomy|conn|bloz|zcd) EFF_ALGO=$_cfg_algo ;;
+    esac
+fi
+EXP_HP=$(sh "$STAGE/install.sh" --print-hugepages --algo "$EFF_ALGO" 2>/dev/null | sed -n 's/^pages=\([0-9]*\).*/\1/p')
 EXP_HP=${EXP_HP:-0}
 
 # --- 2. install.sh dari direktori stage ------------------------------------

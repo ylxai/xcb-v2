@@ -378,8 +378,22 @@ check_value wallet "$WALLET"
 check_value worker "$WORKER"
 check_value pool "$POOL"
 
+# Algo efektif untuk sizing hugepages: saat upgrade tanpa --wallet, config
+# DIPERTAHANKAN dan yang berjalan adalah ALGO dari miner.env — bukan default
+# CLI (conn). Sizing dengan algo yang salah bisa mengecilkan pool di bawah
+# kebutuhan dataset algo yang benar (mis. randomy 288 vs conn 1200).
+EFF_ALGO=$ALGO
+if [ -z "$WALLET" ] && [ -f "$CONF" ]; then
+    _cfg_algo=$(sed -n 's/^[[:space:]]*ALGO[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$CONF" | tail -n 1)
+    case "$_cfg_algo" in
+        randomy|conn|bloz|zcd)
+            EFF_ALGO=$_cfg_algo
+            [ "$EFF_ALGO" = "$ALGO" ] || log "algo dari ${CONF}: ${EFF_ALGO} (dipakai untuk sizing hugepages)" ;;
+    esac
+fi
+
 if [ "$NO_HUGE" -eq 0 ]; then
-    hugepages_for "$ALGO"
+    hugepages_for "$EFF_ALGO"
     if [ "$HP_PAGES" -eq 0 ]; then
         log "hugepages: dilewati (${HP_MODE}, RAM bebas ${HP_AVAIL_MB}MB) - dataset jatuh ke page 4K (HR -20-30%)"
         # Permintaan hugepage instalasi lama jangan hidup lagi saat boot kalau
@@ -649,7 +663,7 @@ if [ "$DRY" -eq 0 ]; then
         # mengulang instalasi) tidak boleh menjatuhkan verifikasi instance baru.
         JSCAN=$(printf '%s\n' "$J" | awk '{ if ($0 ~ /^Started /) n = NR; lines[NR] = $0 } END { s = (n ? n : 1); for (i = s; i <= NR; i++) print lines[i] }')
         if [ "$SKIP_MARKERS" -eq 0 ] &&
-           printf '%s\n' "$JPID" | grep -qiE 'authorized as|login pool ok|pool login ok' &&
+           printf '%s\n' "$JPID" | grep -qiE 'authorized as|login pool ok|pool login ok|mining solo' &&
            printf '%s\n' "$JPID" | grep -q 'Dataset siap'; then
             break
         fi
@@ -662,7 +676,9 @@ if [ "$DRY" -eq 0 ]; then
     fi
     if [ "$SKIP_MARKERS" -eq 0 ]; then
         JPID=$(journalctl -u "$SVC" _PID="$NEW_PID" --since "@$START_TS" --no-pager -o cat 2>/dev/null || true)
-        printf '%s\n' "$JPID" | grep -qiE 'authorized as|login pool ok|pool login ok' ||
+        # 'mining solo' = jalur solo CONN (ConnMiner) yang tidak pernah
+        # melakukan login pool — kesiapannya diwakili baris itu.
+        printf '%s\n' "$JPID" | grep -qiE 'authorized as|login pool ok|pool login ok|mining solo' ||
             ASSERT_FAIL="${ASSERT_FAIL}; marker login tidak muncul"
         printf '%s\n' "$JPID" | grep -q 'Dataset siap' ||
             ASSERT_FAIL="${ASSERT_FAIL}; marker Dataset siap tidak muncul"
