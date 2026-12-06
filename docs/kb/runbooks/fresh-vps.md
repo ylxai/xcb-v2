@@ -6,6 +6,34 @@ Untuk satu host yang belum pernah dipasangi miner. Mengganti biner di host yang
 sudah jalan memakai [deploy.md](deploy.md); pindah coin memakai
 [coin-switch.md](coin-switch.md).
 
+## Jalur satu perintah (disarankan)
+
+Di VPS fresh, sebagai root:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ylxai/xcb-v2/main/bootstrap.sh | bash
+# dari tag (disarankan — pin juga sumber build-nya):
+curl -fsSL https://raw.githubusercontent.com/ylxai/xcb-v2/<tag>/bootstrap.sh | bash -s -- --ref <tag>
+```
+
+Pin ke tag kalau ada untuk rantai pasok yang lebih jelas — perhatikan
+`--ref <tag>`: tanpa itu, skrip yang diunduh dari tag tetap membangun dari
+`main`. Varian unduh-baca-jalankan: `curl -fsSL -o bootstrap.sh <url>` →
+`less bootstrap.sh` → `bash bootstrap.sh --ref <tag>`. Alurnya: preflight host → wizard
+(algo default `bloz`, pool `eu.rplant.xyz:7170`, wallet, worker, threads,
+hugepages, service) → preview angka nyata → ketik `ya` → **build dari source**
+dengan `-DENABLE_SELF_DEFENSE=ON` → selftest + gate marker → `setup2.sh`
+(instal + assert + verifikasi). Tidak ada perubahan host sebelum konfirmasi;
+`--dry-run` mencetak rencana tanpa menyentuh apa pun (contoh/uji memakai
+`--algo randomy`). Wallet divalidasi (base58 `B…` / bech32 `bz1…` dengan
+checksum Base58Check dan BIP-173/350 per versi witness) dan diteruskan ke
+installer lewat file 0600 — tidak pernah lewat argv. Rollback satu perintah:
+`/usr/local/sbin/sysd-apply rollback` (upgrade) atau `... uninstall` (host
+baru).
+
+Sisa dokumen ini = jalur manual langkah-demi-langkah, untuk kalau wizard tidak
+bisa dipakai atau Anda ingin mengendalikan tiap tahap.
+
 ## Dua mode yang sering tertukar
 
 | | `./build/xcb …` (manual) | `syscached` (service) |
