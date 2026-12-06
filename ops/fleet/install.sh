@@ -201,6 +201,29 @@ hugepages_for() {
     return 0
 }
 
+# Bebaskan pool hugepage yang TIDAK berguna (sizing memilih 0 halaman) —
+# dipanggil SETELAH restart, supaya halaman yang masih dipegang miner lama
+# sudah dilepas dan pool benar-benar bisa menyusut. Hanya menyentuh pool milik
+# kami (conf ada) atau yang sepenuhnya bebas; pool yang dipakai workload lain
+# dibiarkan dengan peringatan.
+release_useless_hugepages() {
+    _ru_total=$(awk '/^HugePages_Total:/ {print $2}' /proc/meminfo)
+    _ru_free=$(awk '/^HugePages_Free:/ {print $2}' /proc/meminfo)
+    _ru_total=${_ru_total:-0}
+    _ru_free=${_ru_free:-0}
+    [ "$_ru_total" -gt 0 ] || return 0
+    if [ ! -f "$SYSCTL_CONF" ] && [ "$_ru_free" -ne "$_ru_total" ]; then
+        log "PERINGATAN: pool hugepages ${_ru_total} halaman dipakai pihak lain (free ${_ru_free}) - tidak disentuh; RAM itu tidak kembali ke miner"
+        return 0
+    fi
+    [ -f "$SYSCTL_CONF" ] && rm -f "$SYSCTL_CONF"
+    if sysctl -q -w vm.nr_hugepages=0 2>/dev/null; then
+        log "hugepages: pool ${_ru_total} halaman dibebaskan (vm.nr_hugepages=0 - melepas SELURUH pool hugepages host, state global)"
+    else
+        log "PERINGATAN: runtime pool hugepages tidak bisa direset (cek: sysctl vm.nr_hugepages)"
+    fi
+}
+
 # Query murni: keluar SEBELUM cek root dan cek artefak — dipanggil wizard untuk
 # preview tanpa menyentuh host.
 if [ "$PRINT_HUGE" -eq 1 ]; then
@@ -409,19 +432,13 @@ if [ "$NO_HUGE" -eq 0 ]; then
     hugepages_for "$EFF_ALGO"
     if [ "$HP_PAGES" -eq 0 ]; then
         log "hugepages: dilewati (${HP_MODE}, RAM bebas ${HP_AVAIL_MB}MB) - dataset jatuh ke page 4K (HR -20-30%)"
-        # Permintaan hugepage instalasi lama jangan hidup lagi saat boot kalau
-        # sizing sekarang memilih 0 halaman.
-        if [ -f "$SYSCTL_CONF" ]; then
-            if [ "$DRY" -eq 1 ]; then
-                printf '[dry-run] hapus %s (sizing memilih 0 halaman)\n' "$SYSCTL_CONF"
-            else
-                rm -f "$SYSCTL_CONF"
-                if sysctl -q -w vm.nr_hugepages=0 2>/dev/null; then
-                    log "hugepages: konfigurasi lama dihapus; vm.nr_hugepages=0 (melepas SELURUH pool hugepages host - state global)"
-                else
-                    log "hugepages: konfigurasi lama dihapus; runtime pool tidak bisa direset (cek: sysctl vm.nr_hugepages)"
-                fi
-            fi
+        # Pool yang ada tidak berguna di kasus ini (hugepages mode full
+        # all-or-nothing; mode light tidak dipilih). Pembebasannya dilakukan
+        # SETELAH restart (lihat release_useless_hugepages) supaya halaman
+        # yang masih dipegang miner lama ikut lepas.
+        if [ "$DRY" -eq 1 ]; then
+            [ -f "$SYSCTL_CONF" ] && printf '[dry-run] hapus %s (sizing memilih 0 halaman)\n' "$SYSCTL_CONF"
+            printf '[dry-run] bebaskan pool hugepages yang tidak berguna setelah restart (vm.nr_hugepages=0)\n'
         fi
     elif [ "$DRY" -eq 1 ]; then
         printf '[dry-run] tulis %s (vm.nr_hugepages=%s, vm.max_map_count=262144) lalu terapkan langsung\n' "$SYSCTL_CONF" "$HP_PAGES"
@@ -706,6 +723,13 @@ if [ "$DRY" -eq 0 ]; then
         log "verifikasi: MainPID ${OLD_PID}->${NEW_PID}, active (marker dilewati, LOG_LEVEL=${_lv})"
     else
         log "verifikasi: MainPID ${OLD_PID}->${NEW_PID}, active, marker login + Dataset siap OK"
+    fi
+
+    # Pool hugepage yang tidak berguna dibebaskan di sini — SETELAH restart,
+    # supaya halaman yang dipegang miner lama sudah lepas. (Sizing memilih 0
+    # berarti pool itu tidak akan dipakai siapa pun di host ini.)
+    if [ "${HP_PAGES:-0}" -eq 0 ]; then
+        release_useless_hugepages
     fi
 
     # Layout lama: binary world-readable di /usr/local/bin — dihapus hanya

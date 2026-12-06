@@ -483,7 +483,9 @@ if [ "$DRY" -eq 1 ]; then
     PORT_NOTE=""
     [ "$PORTABLE" -eq 1 ] && PORT_NOTE=" -DPORTABLE=ON"
     HUGE_NOTE=""
-    [ "$HUGE" = "tidak" ] && HUGE_NOTE=" --no-hugepages"
+    # --no-hugepages hanya saat sizing memang meminta halaman; bila sizing 0,
+    # flag dilewati supaya cleanup pool tidak berguna di install.sh jalan.
+    [ "$HUGE" = "tidak" ] && [ "$HP_PAGES" -gt 0 ] && HUGE_NOTE=" --no-hugepages"
     THREAD_NOTE=""
     [ -n "${THREADS:-}" ] && THREAD_NOTE=" --threads ${THREADS}"
     FORCE_NOTE=""
@@ -591,7 +593,12 @@ else
     [ -n "$THREADS" ] && S2_ARGS+=(--threads "$THREADS")
     [ "$INSTALL_MODE" = "reconfigure" ] && S2_ARGS+=(--force)
 fi
-[ "$HUGE" = "tidak" ] && S2_ARGS+=(--no-hugepages)
+# --no-hugepages hanya saat sizing memang meminta halaman (HP_PAGES > 0):
+# bila sizing memilih 0, jangan beri flag — install.sh perlu menjalankan
+# cleanup pool hugepage yang tidak berguna (kasus upgrade dengan pool lama).
+if [ "$HUGE" = "tidak" ] && [ "$HP_PAGES" -gt 0 ]; then
+    S2_ARGS+=(--no-hugepages)
+fi
 [ "$DRY" -eq 1 ] && S2_ARGS+=(--dry-run)
 
 # Wallet via file 0600 — tidak pernah lewat argv (terlihat di ps).
