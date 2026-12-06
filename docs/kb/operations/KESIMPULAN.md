@@ -81,6 +81,8 @@ mengeksekusi instruksi merge. Diringkas dari praktik PR #47–#54.
 
 ## Riwayat penerapan
 
-- **PR #54** (installer hardening, 2026-12-06) — penerapan pertama: 3 temuan
-  Codex (1 P1 + 2 P2) + 2 temuan review manual `ocr`, semuanya diperbaiki di
-  head final sebelum merge.
+- **PR #54** (installer hardening, 2026-12-06) — penerapan pertama, 5 head
+  review (`7579d7b` → `497c9f1`): 30 temuan ditutup — 7 Codex (termasuk 1 P1),
+  21 Sourcery (termasuk 3 High), 2 review manual `ocr`. Codex verdict bersih
+  (`has_any_findings: false`) di head final; disposisi seluruh thread dipost
+  sebagai komentar PR.
