@@ -12,11 +12,14 @@ Di VPS fresh, sebagai root:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ylxai/xcb-v2/main/bootstrap.sh | bash
+# dari tag (disarankan — pin juga sumber build-nya):
+curl -fsSL https://raw.githubusercontent.com/ylxai/xcb-v2/<tag>/bootstrap.sh | bash -s -- --ref <tag>
 ```
 
-Pin ke tag kalau ada (`.../xcb-v2/<tag>/bootstrap.sh`) untuk rantai pasok yang
-lebih jelas; varian unduh-baca-jalankan: `curl -fsSL -o bootstrap.sh <url>` →
-`less bootstrap.sh` → `bash bootstrap.sh`. Alurnya: preflight host → wizard
+Pin ke tag kalau ada untuk rantai pasok yang lebih jelas — perhatikan
+`--ref <tag>`: tanpa itu, skrip yang diunduh dari tag tetap membangun dari
+`main`. Varian unduh-baca-jalankan: `curl -fsSL -o bootstrap.sh <url>` →
+`less bootstrap.sh` → `bash bootstrap.sh --ref <tag>`. Alurnya: preflight host → wizard
 (algo default `bloz`, pool `eu.rplant.xyz:7170`, wallet, worker, threads,
 hugepages, service) → preview angka nyata → ketik `ya` → **build dari source**
 dengan `-DENABLE_SELF_DEFENSE=ON` → selftest + gate marker → `setup2.sh`
