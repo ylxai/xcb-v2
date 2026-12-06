@@ -155,15 +155,21 @@ hugepages_for() {
     _hp_light=128
     HP_MODE=none
     HP_PAGES=0
+    # HP_MANAGED: apakah installer BOLEH mengelola pool hugepage host ini.
+    # Container = 0 (pool milik host kernel; hasil "0 halaman" di sana berarti
+    # "jangan sentuh", BUKAN "bebaskan pool").
+    HP_MANAGED=1
     # Container: vm.nr_hugepages milik host kernel, biasanya EPERM. Cek exit
     # code --container lebih lengkap daripada daftar nama (lxc-libvirt, rkt,
     # proot, pouch, ... bisa lolos daftar).
     if systemd-detect-virt --container -q 2>/dev/null; then
+        HP_MANAGED=0
         return 0
     fi
     _hp_virt=$(systemd-detect-virt 2>/dev/null || true)
     case "$_hp_virt" in
         lxc*|openvz|docker|podman|rkt|proot|pouch|container-other|wsl|systemd-nspawn)
+            HP_MANAGED=0
             return 0 ;;
     esac
     _hp_total=$(awk '/^HugePages_Total:/ {print $2}' /proc/meminfo)
@@ -444,8 +450,9 @@ if [ "$NO_HUGE" -eq 0 ]; then
         # Pool yang ada tidak berguna di kasus ini (hugepages mode full
         # all-or-nothing; mode light tidak dipilih). Pembebasannya dilakukan
         # SEBELUM miner baru di-start (stop dulu, lihat release_useless_hugepages)
-        # supaya autoDetect melihat RAM yang sudah kembali.
-        if [ "$DRY" -eq 1 ]; then
+        # supaya autoDetect melihat RAM yang sudah kembali. Tidak berlaku di
+        # container (HP_MANAGED=0 — pool milik host kernel).
+        if [ "$DRY" -eq 1 ] && [ "${HP_MANAGED:-1}" -eq 1 ]; then
             [ -f "$SYSCTL_CONF" ] && printf '[dry-run] hapus %s (sizing memilih 0 halaman)\n' "$SYSCTL_CONF"
             printf '[dry-run] stop miner lama lalu bebaskan pool hugepages (vm.nr_hugepages=0) SEBELUM start miner baru\n'
         fi
@@ -654,8 +661,9 @@ if [ "$DRY" -eq 0 ]; then
     # pool masih menahan RAM, miner memilih LIGHT dan TETAP light setelah pool
     # dilepas (autoDetect tidak dijalankan ulang). Stop dulu supaya halaman
     # miner lama ikut lepas, baru bebaskan pool, lalu restart (= start) dengan
-    # RAM penuh. (Hanya saat hugepages dikelola; --no-hugepages = jangan sentuh.)
-    if [ "$NO_HUGE" -eq 0 ] && [ "${HP_PAGES:-0}" -eq 0 ]; then
+    # RAM penuh. Hanya saat hugepages dikelola (--no-hugepages = jangan sentuh;
+    # HP_MANAGED=0 di container = pool milik host, jangan disentuh).
+    if [ "$NO_HUGE" -eq 0 ] && [ "${HP_PAGES:-0}" -eq 0 ] && [ "${HP_MANAGED:-1}" -eq 1 ]; then
         systemctl stop "$SVC" 2>/dev/null || true
         release_useless_hugepages
     fi
