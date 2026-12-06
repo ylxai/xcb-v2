@@ -9,9 +9,13 @@
 //
 // Seluruh isi di dalam __ANDROID__, jadi header ini mengosongkan diri di Linux.
 #if defined(__ANDROID__)
+#include <atomic>
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
+#include <time.h>
+#include <vector>
 
 // Baca satu integer dari file /proc atau /sys, -1 kalau gagal.
 inline long androidQuotaRead(const char* path) {
@@ -111,12 +115,95 @@ inline int androidCpuQuota() {
     return best;
 }
 
+// Fallback saat kuota cgroup tidak terbaca: ukur paralelisme aktual proses ini.
+// Kuota bisa berada di atas cgroup namespace root milik app sehingga tidak
+// terlihat dari dalam (terlihat di emulator as-south1: 16 CPU terlihat, kuota
+// 6 core, tapi tidak ada cpu.max yang terbaca — 16 thread lalu oversubscribe
+// dan HR jatuh ke sepertiganya). Probe: jalankan thread spinner sejumlah CPU
+// yang terlihat, lalu bandingkan total CPU time dengan wall time. Hasil
+// di-floor: lebih baik satu thread kurang daripada oversubscribe.
+//
+// Empat hal yang dijaga: (1) barrier start supaya CPU time semua spinner
+// diukur di jendela wall-clock yang sama — tanpa ini thread yang terlambat
+// dibuat membuat rasio melebih-lebihkan paralelisme; (2) pembuatan thread
+// yang gagal tidak boleh melempar keluar dari sini (std::terminate); (3)
+// cache-nya diinisialisasi sekali oleh magic static, jadi aman dari balapan;
+// (4) yang di-cache adalah hasil mentah pengukuran, bukan nilai yang sudah
+// dibatasi `cap` pemanggil — supaya panggilan berikutnya dengan batas lebih
+// besar tidak memakai hasil yang sudah sempit.
+inline int androidMeasuredParallelism() {
+    static const int cached = []() {
+        unsigned hw = std::thread::hardware_concurrency();
+        int n = hw > 0 ? static_cast<int>(hw) : 4;
+        if (n > 256) n = 256;
+        std::atomic<int> ready{0};
+        std::atomic<bool> go{false}, stop{false};
+        std::atomic<long long> cpuUs{0};
+        std::vector<std::thread> ts;
+        ts.reserve(static_cast<size_t>(n));
+        try {
+            for (int i = 0; i < n; i++) {
+                ts.emplace_back([&ready, &go, &stop, &cpuUs]() {
+                    ready.fetch_add(1, std::memory_order_release);
+                    while (!go.load(std::memory_order_acquire)) {
+                    }
+                    struct timespec a, b;
+                    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a);
+                    while (!stop.load(std::memory_order_relaxed)) {
+                        for (volatile int k = 0; k < 20000; k++) {
+                        }
+                    }
+                    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
+                    cpuUs.fetch_add(
+                        (b.tv_sec - a.tv_sec) * 1000000LL + (b.tv_nsec - a.tv_nsec) / 1000,
+                        std::memory_order_relaxed);
+                });
+            }
+        } catch (...) {
+            // Pembuatan thread gagal di tengah jalan: bangunkan dan gabungkan
+            // yang sudah jadi, lalu kembalikan 0 (tanpa clamp) alih-alih abort.
+            stop.store(true, std::memory_order_relaxed);
+            go.store(true, std::memory_order_release);
+            for (auto& t : ts) {
+                if (t.joinable()) t.join();
+            }
+            return 0;
+        }
+        while (ready.load(std::memory_order_acquire) < n) {
+        }
+        struct timespec w0, w1;
+        clock_gettime(CLOCK_MONOTONIC, &w0);
+        go.store(true, std::memory_order_release);
+        struct timespec sl = {0, 200000000L};
+        nanosleep(&sl, nullptr);
+        stop.store(true, std::memory_order_relaxed);
+        clock_gettime(CLOCK_MONOTONIC, &w1);
+        for (auto& t : ts) t.join();
+        const long long wallUs =
+            (w1.tv_sec - w0.tv_sec) * 1000000LL + (w1.tv_nsec - w0.tv_nsec) / 1000;
+        if (wallUs <= 0) return 0;
+        const double p = static_cast<double>(cpuUs.load()) / static_cast<double>(wallUs);
+        int m = static_cast<int>(p);
+        return m < 1 ? 1 : m;
+    }();
+    return cached;
+}
+
 // Turunkan jumlah thread default ke kuota cgroup; log hanya saat menurunkan.
+// Bila kuota tidak terbaca, fallback ke paralelisme terukur.
 inline int clampThreadsToQuota(int threads) {
     const int quota = androidCpuQuota();
-    if (quota <= 0 || quota >= threads) return threads;
-    std::cout << "[Config] threads=" << quota << " (kuota cgroup " << quota
-              << " core lebih kecil dari " << threads << " CPU yang terlihat)" << std::endl;
-    return quota;
+    if (quota > 0) {
+        if (quota >= threads) return threads;
+        std::cout << "[Config] threads=" << quota << " (kuota cgroup " << quota
+                  << " core lebih kecil dari " << threads << " CPU yang terlihat)" << std::endl;
+        return quota;
+    }
+    const int measured = androidMeasuredParallelism();
+    if (measured <= 0 || measured >= threads) return threads;
+    std::cout << "[Config] threads=" << measured << " (paralelisme terukur " << measured
+              << " core dari " << threads << " CPU yang terlihat; kuota cgroup tidak terbaca)"
+              << std::endl;
+    return measured;
 }
 #endif

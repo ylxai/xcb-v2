@@ -37,6 +37,15 @@ Hasil: `android/app/build/outputs/apk/debug/app-debug.apk` (~5,6 MB).
    **START MINING BLOZ**.
 3. Log tampil di layar yang sama; tap **STOP** untuk berhenti.
 
+Field **Threads** (kosong = auto) memaksa jumlah thread lewat `-t N`. Ini yang
+menyelamatkan perangkat yang kuota cgroup-nya tidak terbaca dari dalam app:
+kuota bisa berada di atas cgroup namespace root, sehingga `cpu.max` tidak
+terlihat dan default jadi sejumlah CPU yang terlihat (mis. 16 thread di kuota
+6 core → oversubscribe, HR jatuh ke sepertiganya). Saat auto dan kuota tidak
+terbaca, miner mengukur paralelisme aktual prosesnya sendiri (probe 200 ms)
+dan membatasi thread ke angka itu; log menulis
+`[Config] threads=N (paralelisme terukur ...)`.
+
 Konfigurasi diteruskan ke biner sebagai flag:
 `xcb -a bloz -o <pool> -u <wallet> --worker <worker> --ui=log`.
 

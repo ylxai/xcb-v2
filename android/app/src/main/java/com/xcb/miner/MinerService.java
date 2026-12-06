@@ -29,9 +29,11 @@ public class MinerService extends Service {
     public static final String EXTRA_WALLET = "wallet";
     public static final String EXTRA_WORKER = "worker";
     public static final String EXTRA_ALGO = "algo";
+    public static final String EXTRA_THREADS = "threads";
     public static final String LOG_FILE = "miner.log";
 
     private static final String CHANNEL_ID = "miner";
+    private static final String PREFS = "miner";
 
     // Static supaya Activity bisa membaca status sebenarnya setelah re-create.
     private static final AtomicBoolean running = new AtomicBoolean(false);
@@ -42,11 +44,34 @@ public class MinerService extends Service {
     private Process process;
     private PowerManager.WakeLock wakeLock;
     // Konfigurasi terakhir, untuk resume saat START_STICKY menghidupkan ulang
-    // service setelah sistem membunuhnya.
-    private static String lastPool, lastWallet, lastWorker, lastAlgo;
+    // service setelah sistem membunuhnya. Static hilang bersama proses, jadi
+    // yang bertahan lama disimpan ke SharedPreferences.
+    private static String lastPool, lastWallet, lastWorker, lastAlgo, lastThreads;
 
     public static boolean isRunning() {
         return running.get();
+    }
+
+    private void saveConfig(String pool, String wallet, String worker, String algo,
+                            String threads) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putString("pool", pool)
+                .putString("wallet", wallet)
+                .putString("worker", worker)
+                .putString("algo", algo)
+                .putString("threads", threads == null ? "" : threads)
+                .apply();
+    }
+
+    private boolean restoreConfig() {
+        android.content.SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+        lastPool = p.getString("pool", null);
+        lastWallet = p.getString("wallet", null);
+        lastWorker = p.getString("worker", null);
+        lastAlgo = p.getString("algo", null);
+        String t = p.getString("threads", "");
+        lastThreads = (t == null || t.isEmpty()) ? null : t;
+        return lastPool != null && lastWallet != null;
     }
 
     @Override
@@ -62,10 +87,12 @@ public class MinerService extends Service {
         final String wallet;
         final String worker;
         final String algo;
+        final String threads;
         if (intent == null) {
             // Restart dari START_STICKY setelah sistem membunuh service: lanjutkan
-            // konfigurasi terakhir, jangan diam saja tanpa menambang.
-            if (lastPool == null) {
+            // konfigurasi terakhir, jangan diam saja tanpa menambang. Static sudah
+            // hilang bersama proses lama, jadi pulihkan dari SharedPreferences.
+            if (lastPool == null && !restoreConfig()) {
                 stopSelf();
                 return START_NOT_STICKY;
             }
@@ -73,11 +100,13 @@ public class MinerService extends Service {
             wallet = lastWallet;
             worker = lastWorker;
             algo = lastAlgo;
+            threads = lastThreads;
         } else {
             pool = intent.getStringExtra(EXTRA_POOL);
             wallet = intent.getStringExtra(EXTRA_WALLET);
             worker = intent.getStringExtra(EXTRA_WORKER);
             algo = intent.getStringExtra(EXTRA_ALGO);
+            threads = intent.getStringExtra(EXTRA_THREADS);
             if (pool == null || wallet == null) {
                 stopSelf();
                 return START_NOT_STICKY;
@@ -86,6 +115,8 @@ public class MinerService extends Service {
             lastWallet = wallet;
             lastWorker = worker;
             lastAlgo = algo;
+            lastThreads = threads;
+            saveConfig(pool, wallet, worker, algo, threads);
         }
 
         startForeground(1, buildNotification("Mining " + algo + " …"));
@@ -94,11 +125,12 @@ public class MinerService extends Service {
         wakeLock.acquire();
 
         running.set(true);
-        new Thread(() -> runMiner(pool, wallet, worker, algo), "xcb-miner").start();
+        final String thr = threads;
+        new Thread(() -> runMiner(pool, wallet, worker, algo, thr), "xcb-miner").start();
         return START_STICKY;
     }
 
-    private void runMiner(String pool, String wallet, String worker, String algo) {
+    private void runMiner(String pool, String wallet, String worker, String algo, String threads) {
         try {
             // Batasi pertumbuhan log: mulai dari kosong tiap sesi, jangan menumpuk
             // selamanya di penyimpanan aplikasi.
@@ -107,13 +139,23 @@ public class MinerService extends Service {
             File dir = extractBinaries();
             File bin = new File(dir, "xcb");
 
-            ProcessBuilder pb = new ProcessBuilder(
-                    bin.getAbsolutePath(),
-                    "-a", algo,
-                    "-o", pool,
-                    "-u", wallet,
-                    "--worker", worker,
-                    "--ui=log");
+            java.util.List<String> cmd = new java.util.ArrayList<>();
+            cmd.add(bin.getAbsolutePath());
+            cmd.add("-a");
+            cmd.add(algo);
+            cmd.add("-o");
+            cmd.add(pool);
+            cmd.add("-u");
+            cmd.add(wallet);
+            cmd.add("--worker");
+            cmd.add(worker);
+            cmd.add("--ui=log");
+            // Threads kosong = auto (kuota cgroup / paralelisme terukur).
+            if (threads != null && !threads.isEmpty()) {
+                cmd.add("-t");
+                cmd.add(threads);
+            }
+            ProcessBuilder pb = new ProcessBuilder(cmd);
             // $ORIGIN RPATH tidak selalu dihormati linker Android, jadi arahkan
             // pemuatan libsyscache.so lewat LD_LIBRARY_PATH.
             pb.environment().put("LD_LIBRARY_PATH", dir.getAbsolutePath());

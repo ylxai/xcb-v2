@@ -25,6 +25,7 @@ public class MainActivity extends Activity {
     private EditText walletInput;
     private EditText poolInput;
     private EditText workerInput;
+    private EditText threadsInput;
     private Button toggleButton;
     private TextView logView;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -41,6 +42,9 @@ public class MainActivity extends Activity {
         poolInput = addField(root, "Pool", "eu.rplant.xyz:7170", InputType.TYPE_CLASS_TEXT);
         walletInput = addField(root, "Wallet", "", InputType.TYPE_CLASS_TEXT);
         workerInput = addField(root, "Worker", "apk", InputType.TYPE_CLASS_TEXT);
+        threadsInput = addField(root, "Threads (kosong = auto)", "",
+                InputType.TYPE_CLASS_NUMBER);
+        threadsInput.setHint("auto");
 
         toggleButton = new Button(this);
         toggleButton.setText("Start mining BLOZ");
@@ -109,6 +113,22 @@ public class MainActivity extends Activity {
         i.putExtra(MinerService.EXTRA_WALLET, wallet);
         i.putExtra(MinerService.EXTRA_WORKER, workerInput.getText().toString().trim());
         i.putExtra(MinerService.EXTRA_ALGO, "bloz");
+        String threads = threadsInput.getText().toString().trim();
+        if (!threads.isEmpty()) {
+            // Miner mengubah nilai -t di luar rentang menjadi 0 (auto) tanpa
+            // pesan; tolak di sini supaya permintaan user tidak diam-diam berubah.
+            int n;
+            try {
+                n = Integer.parseInt(threads);
+            } catch (NumberFormatException e) {
+                n = -1;
+            }
+            if (n < 1 || n > 4096) {
+                threadsInput.setError("isi 1-4096");
+                return;
+            }
+            i.putExtra(MinerService.EXTRA_THREADS, threads);
+        }
         startService(i);
         setMining(true);
     }
