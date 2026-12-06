@@ -13,7 +13,7 @@
 | `/etc/systemd/system/syscached.service` | 0644 | unit legacy (satu profil) |
 | `/etc/systemd/system/syscached.service.d/10-hidepid.conf` | 0644 | `Wants`/`After` hidepid |
 | `/etc/systemd/system/sysd-proc-hidepid.service` | 0644 | remount `/proc` dengan `hidepid=2` |
-| `/etc/sysctl.d/99-miner-hugepages.conf` | 0644 | `vm.nr_hugepages` sesuai algo (288/1200/128), `vm.max_map_count=262144` |
+| `/etc/sysctl.d/99-miner-hugepages.conf` | 0644 | `vm.nr_hugepages` sesuai algo (288/1200/128; **0 halaman** bila pool full tidak muat — file ini justru dihapus), `vm.max_map_count=262144` |
 | `/usr/local/sbin/sysd-apply` | 0750 root | tool rollback/uninstall (`apply.sh`); opsional bila payload tidak memuatnya |
 | `/root/sysd-rollback-<stamp>` | 0700 | backup `install.sh` **dan** `deploy.sh` (manifest `files.list`) |
 | `/root/xcb-switch-<stamp>` | 0700 | snapshot `coin-switch.sh` (config + state service) |
@@ -61,9 +61,12 @@ Desain yang sudah ada di `main` tetapi belum dipasang di fleet:
   bloz/conn/zcd 1200, light 128 — lihat `install.sh --print-hugepages`) dan
   `vm.max_map_count=262144`, lalu menerapkannya **langsung** dengan
   `sysctl -w` (bukan `sysctl --system` yang bisa abort di key milik image;
-  kegagalan hanya peringatan, miner lanjut di page 4K). Di host yang punya
-  `syscache-hugepages.service`, drop-in `10-hugepages.conf` memastikan unit
-  itu selesai sebelum miner.
+  kegagalan hanya peringatan, miner lanjut di page 4K). Bila sizing memilih
+  **0 halaman** (pool full tidak muat — hugepages mode full bersifat
+  all-or-nothing), installer justru membebaskan pool yang tidak berguna
+  setelah restart (hanya pool milik installer atau yang sepenuhnya bebas).
+  Di host yang punya `syscache-hugepages.service`, drop-in
+  `10-hugepages.conf` memastikan unit itu selesai sebelum miner.
 - `sysd-proc-hidepid.service` me-remount `/proc` dengan `hidepid=2`.
   Drop-in `Wants=`/`After=` membuat remount selesai sebelum `syscached`
   start. Tanpa ini, user non-root bisa melihat proses dan cmdline miner.

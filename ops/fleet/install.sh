@@ -155,37 +155,88 @@ hugepages_for() {
     _hp_light=128
     HP_MODE=none
     HP_PAGES=0
+    # HP_MANAGED: apakah installer BOLEH mengelola pool hugepage host ini.
+    # Container = 0 (pool milik host kernel; hasil "0 halaman" di sana berarti
+    # "jangan sentuh", BUKAN "bebaskan pool").
+    HP_MANAGED=1
     # Container: vm.nr_hugepages milik host kernel, biasanya EPERM. Cek exit
     # code --container lebih lengkap daripada daftar nama (lxc-libvirt, rkt,
     # proot, pouch, ... bisa lolos daftar).
     if systemd-detect-virt --container -q 2>/dev/null; then
+        HP_MANAGED=0
         return 0
     fi
     _hp_virt=$(systemd-detect-virt 2>/dev/null || true)
     case "$_hp_virt" in
         lxc*|openvz|docker|podman|rkt|proot|pouch|container-other|wsl|systemd-nspawn)
+            HP_MANAGED=0
             return 0 ;;
     esac
     _hp_total=$(awk '/^HugePages_Total:/ {print $2}' /proc/meminfo)
     _hp_total=${_hp_total:-0}
+    # Hook uji: override nilai host supaya semua cabang bisa diuji deterministik
+    # (dipakai tes di fl; tidak mengubah perilaku tanpa env ini).
+    [ -n "${XCB_SIZING_AVAIL_MB:-}" ] && HP_AVAIL_MB=$XCB_SIZING_AVAIL_MB
+    [ -n "${XCB_SIZING_TOTAL_PAGES:-}" ] && _hp_total=$XCB_SIZING_TOTAL_PAGES
     # usable SETELAH pool dibentuk = MemAvailable + halaman yang dilepas/ditahan
     # pool saat ini. Halaman yang sudah dipesan tidak terhitung di
     # MemAvailable, jadi rumus ini sekaligus menghitung ulang kasus reinstall
     # (pool lama tidak menurunkan tier) dan kasus pool kebesaran (mengecil ke
     # 128 justru membebaskan RAM untuk miner).
     _hp_usable_full=$((HP_AVAIL_MB + 2 * (_hp_total - _hp_full)))
+    _hp_usable_none=$((HP_AVAIL_MB + 2 * _hp_total))
     _hp_usable_light=$((HP_AVAIL_MB + 2 * (_hp_total - _hp_light)))
     if [ "$_hp_usable_full" -ge "$_hp_need" ]; then
         # Miner mode full + dataset di hugepages (terbaik).
         HP_MODE=full
         HP_PAGES=$_hp_full
+    elif [ "$_hp_usable_none" -ge "$_hp_need" ]; then
+        # Miner akan mode FULL tapi pool hugepage penuh tidak muat. Hugepages
+        # mode full bersifat ALL-OR-NOTHING (miner butuh dataset+cache —
+        # 2336MB untuk bloz/conn/zcd — atau tidak sama sekali), jadi 128
+        # halaman tidak menghasilkan apa-apa dan hanya membuang RAM. Minta 0:
+        # dataset jatuh ke page 4K dengan seluruh RAM tersedia. (Kasus host
+        # ~4 GB: live-test 2026-12-06 memasang 128 halaman yang tidak dipakai.)
+        HP_MODE=none
+        HP_PAGES=0
     elif [ "$_hp_usable_light" -ge 512 ]; then
-        # Full tidak mungkin: miner full di page 4K (cache di hugepages) atau
-        # miner LIGHT dengan cache di hugepages. 128 halaman cukup untuk cache.
+        # Miner mode LIGHT: 128 halaman = cache 256MB di hugepages.
         HP_MODE=light
         HP_PAGES=$_hp_light
     fi
     return 0
+}
+
+# Bebaskan pool hugepage yang TIDAK berguna (sizing memilih 0 halaman).
+# Dipanggil SETELAH miner lama di-stop dan SEBELUM miner baru di-start —
+# urutan ini penting: autoDetect membaca RAM saat startup, jadi pool harus
+# sudah dilepas sebelum miner baru memilih mode. Hanya menyentuh pool milik
+# kami (conf ada) atau yang sepenuhnya bebas; pool yang dipakai workload lain
+# dibiarkan dengan peringatan.
+release_useless_hugepages() {
+    # Conf milik installer SELALU dihapus pada jalur 0 halaman — termasuk saat
+    # runtime pool sudah kosong (admin mungkin sudah membebaskannya manual);
+    # kalau tidak, conf menghidupkan lagi pool itu saat boot berikutnya.
+    _ru_owned=0
+    if [ -f "$SYSCTL_CONF" ]; then
+        _ru_owned=1
+        rm -f "$SYSCTL_CONF"
+        log "hugepages: konfigurasi ${SYSCTL_CONF} dihapus (sizing memilih 0 halaman)"
+    fi
+    _ru_total=$(awk '/^HugePages_Total:/ {print $2}' /proc/meminfo)
+    _ru_free=$(awk '/^HugePages_Free:/ {print $2}' /proc/meminfo)
+    _ru_total=${_ru_total:-0}
+    _ru_free=${_ru_free:-0}
+    [ "$_ru_total" -gt 0 ] || return 0
+    if [ "$_ru_owned" -eq 0 ] && [ "$_ru_free" -ne "$_ru_total" ]; then
+        log "PERINGATAN: pool hugepages ${_ru_total} halaman dipakai pihak lain (free ${_ru_free}) - tidak disentuh; RAM itu tidak kembali ke miner"
+        return 0
+    fi
+    if sysctl -q -w vm.nr_hugepages=0 2>/dev/null; then
+        log "hugepages: pool ${_ru_total} halaman dibebaskan (vm.nr_hugepages=0 - melepas SELURUH pool hugepages host, state global)"
+    else
+        log "PERINGATAN: runtime pool hugepages tidak bisa direset (cek: sysctl vm.nr_hugepages)"
+    fi
 }
 
 # Query murni: keluar SEBELUM cek root dan cek artefak — dipanggil wizard untuk
@@ -396,19 +447,14 @@ if [ "$NO_HUGE" -eq 0 ]; then
     hugepages_for "$EFF_ALGO"
     if [ "$HP_PAGES" -eq 0 ]; then
         log "hugepages: dilewati (${HP_MODE}, RAM bebas ${HP_AVAIL_MB}MB) - dataset jatuh ke page 4K (HR -20-30%)"
-        # Permintaan hugepage instalasi lama jangan hidup lagi saat boot kalau
-        # sizing sekarang memilih 0 halaman.
-        if [ -f "$SYSCTL_CONF" ]; then
-            if [ "$DRY" -eq 1 ]; then
-                printf '[dry-run] hapus %s (sizing memilih 0 halaman)\n' "$SYSCTL_CONF"
-            else
-                rm -f "$SYSCTL_CONF"
-                if sysctl -q -w vm.nr_hugepages=0 2>/dev/null; then
-                    log "hugepages: konfigurasi lama dihapus; vm.nr_hugepages=0 (melepas SELURUH pool hugepages host - state global)"
-                else
-                    log "hugepages: konfigurasi lama dihapus; runtime pool tidak bisa direset (cek: sysctl vm.nr_hugepages)"
-                fi
-            fi
+        # Pool yang ada tidak berguna di kasus ini (hugepages mode full
+        # all-or-nothing; mode light tidak dipilih). Pembebasannya dilakukan
+        # SEBELUM miner baru di-start (stop dulu, lihat release_useless_hugepages)
+        # supaya autoDetect melihat RAM yang sudah kembali. Tidak berlaku di
+        # container (HP_MANAGED=0 — pool milik host kernel).
+        if [ "$DRY" -eq 1 ] && [ "${HP_MANAGED:-1}" -eq 1 ]; then
+            [ -f "$SYSCTL_CONF" ] && printf '[dry-run] hapus %s (sizing memilih 0 halaman)\n' "$SYSCTL_CONF"
+            printf '[dry-run] stop miner lama lalu bebaskan pool hugepages (vm.nr_hugepages=0) SEBELUM start miner baru\n'
         fi
     elif [ "$DRY" -eq 1 ]; then
         printf '[dry-run] tulis %s (vm.nr_hugepages=%s, vm.max_map_count=262144) lalu terapkan langsung\n' "$SYSCTL_CONF" "$HP_PAGES"
@@ -609,6 +655,17 @@ if [ "$DRY" -eq 0 ]; then
         ROLLBACK_HINT="${BIN_DIR}/sysd-apply rollback (backup ${BACKUP})"
     else
         ROLLBACK_HINT="${BIN_DIR}/sysd-apply uninstall (instalasi baru - tidak ada backup untuk dipulihkan)"
+    fi
+    # Saat sizing memilih 0 halaman, pool lama harus dilepas SEBELUM miner baru
+    # di-start: Config::autoDetect membaca MemAvailable saat startup — kalau
+    # pool masih menahan RAM, miner memilih LIGHT dan TETAP light setelah pool
+    # dilepas (autoDetect tidak dijalankan ulang). Stop dulu supaya halaman
+    # miner lama ikut lepas, baru bebaskan pool, lalu restart (= start) dengan
+    # RAM penuh. Hanya saat hugepages dikelola (--no-hugepages = jangan sentuh;
+    # HP_MANAGED=0 di container = pool milik host, jangan disentuh).
+    if [ "$NO_HUGE" -eq 0 ] && [ "${HP_PAGES:-0}" -eq 0 ] && [ "${HP_MANAGED:-1}" -eq 1 ]; then
+        systemctl stop "$SVC" 2>/dev/null || true
+        release_useless_hugepages
     fi
     systemctl restart "$SVC" || die "restart ${SVC} gagal - cek journalctl -u ${SVC} -n 30; rollback: ${ROLLBACK_HINT}"
 
