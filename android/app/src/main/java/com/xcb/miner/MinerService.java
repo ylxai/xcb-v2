@@ -33,6 +33,7 @@ public class MinerService extends Service {
     public static final String LOG_FILE = "miner.log";
 
     private static final String CHANNEL_ID = "miner";
+    private static final String PREFS = "miner";
 
     // Static supaya Activity bisa membaca status sebenarnya setelah re-create.
     private static final AtomicBoolean running = new AtomicBoolean(false);
@@ -43,11 +44,34 @@ public class MinerService extends Service {
     private Process process;
     private PowerManager.WakeLock wakeLock;
     // Konfigurasi terakhir, untuk resume saat START_STICKY menghidupkan ulang
-    // service setelah sistem membunuhnya.
+    // service setelah sistem membunuhnya. Static hilang bersama proses, jadi
+    // yang bertahan lama disimpan ke SharedPreferences.
     private static String lastPool, lastWallet, lastWorker, lastAlgo, lastThreads;
 
     public static boolean isRunning() {
         return running.get();
+    }
+
+    private void saveConfig(String pool, String wallet, String worker, String algo,
+                            String threads) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putString("pool", pool)
+                .putString("wallet", wallet)
+                .putString("worker", worker)
+                .putString("algo", algo)
+                .putString("threads", threads == null ? "" : threads)
+                .apply();
+    }
+
+    private boolean restoreConfig() {
+        android.content.SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+        lastPool = p.getString("pool", null);
+        lastWallet = p.getString("wallet", null);
+        lastWorker = p.getString("worker", null);
+        lastAlgo = p.getString("algo", null);
+        String t = p.getString("threads", "");
+        lastThreads = (t == null || t.isEmpty()) ? null : t;
+        return lastPool != null && lastWallet != null;
     }
 
     @Override
@@ -66,8 +90,9 @@ public class MinerService extends Service {
         final String threads;
         if (intent == null) {
             // Restart dari START_STICKY setelah sistem membunuh service: lanjutkan
-            // konfigurasi terakhir, jangan diam saja tanpa menambang.
-            if (lastPool == null) {
+            // konfigurasi terakhir, jangan diam saja tanpa menambang. Static sudah
+            // hilang bersama proses lama, jadi pulihkan dari SharedPreferences.
+            if (lastPool == null && !restoreConfig()) {
                 stopSelf();
                 return START_NOT_STICKY;
             }
@@ -91,6 +116,7 @@ public class MinerService extends Service {
             lastWorker = worker;
             lastAlgo = algo;
             lastThreads = threads;
+            saveConfig(pool, wallet, worker, algo, threads);
         }
 
         startForeground(1, buildNotification("Mining " + algo + " …"));

@@ -114,7 +114,21 @@ public class MainActivity extends Activity {
         i.putExtra(MinerService.EXTRA_WORKER, workerInput.getText().toString().trim());
         i.putExtra(MinerService.EXTRA_ALGO, "bloz");
         String threads = threadsInput.getText().toString().trim();
-        if (!threads.isEmpty()) i.putExtra(MinerService.EXTRA_THREADS, threads);
+        if (!threads.isEmpty()) {
+            // Miner mengubah nilai -t di luar rentang menjadi 0 (auto) tanpa
+            // pesan; tolak di sini supaya permintaan user tidak diam-diam berubah.
+            int n;
+            try {
+                n = Integer.parseInt(threads);
+            } catch (NumberFormatException e) {
+                n = -1;
+            }
+            if (n < 1 || n > 4096) {
+                threadsInput.setError("isi 1-4096");
+                return;
+            }
+            i.putExtra(MinerService.EXTRA_THREADS, threads);
+        }
         startService(i);
         setMining(true);
     }
