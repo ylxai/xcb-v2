@@ -175,9 +175,14 @@ fi
 info "Building xcb ($BUILD_TYPE)..."
 mkdir -p build && cd build
 # ENABLE_SELF_DEFENSE=ON = build setara fleet (anti-debug + scrub_environ),
-# konsisten dengan docs/kb/runbooks/fresh-vps.md. Tanpa flag ini setup.sh
-# menghasilkan binary yang berbeda dari yang didokumentasikan.
-cmake .. -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DENABLE_SELF_DEFENSE=ON
+# konsisten dengan docs/kb/runbooks/fresh-vps.md. SelfDefense.cpp memakai
+# <sys/prctl.h> (Linux/Android) — macOS build tanpa flag ini, karena sumbernya
+# tidak bisa dikompilasi di sana.
+CMAKE_ARGS=(-DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON)
+if [ "$OS" != "macos" ]; then
+  CMAKE_ARGS+=(-DENABLE_SELF_DEFENSE=ON)
+fi
+cmake .. "${CMAKE_ARGS[@]}"
 JOBS=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
 # Termux/Android: CPU yang terlihat bisa jauh lebih banyak daripada kuota
 # cgroup (emulator: 20 vCPU, kuota 6 core). -j20 hanya menambah throttling.

@@ -142,12 +142,13 @@ cmd_rollback() {
 # uninstall — rollback untuk instalasi BARU (yang tidak punya keadaan lama
 # untuk dipulihkan). Menghapus instalasi; backup TIDAK ikut dihapus.
 cmd_uninstall() {
+    local ok=1 f
     say "uninstall: menghentikan service dan menghapus instalasi miner"
     run systemctl stop "$SVC" 2>/dev/null || true
     run systemctl disable "$SVC" 2>/dev/null || true
     run systemctl disable "$HIDE_UNIT" 2>/dev/null || true
-    run rm -f -- "$BIN" "$LIB" "$UNIT" "$HIDE_UNIT" "$HIDE_DROPIN" "$CONF" "$SYSCTL_CONF"
-    run rm -f -- "$OLD_BIN" "$OLD_LIB" "$OLD_CONF" "$OLD_HIDE_UNIT"
+    run rm -f -- "$BIN" "$LIB" "$UNIT" "$HIDE_UNIT" "$HIDE_DROPIN" "$CONF" "$SYSCTL_CONF" || ok=0
+    run rm -f -- "$OLD_BIN" "$OLD_LIB" "$OLD_CONF" "$OLD_HIDE_UNIT" || ok=0
     run rmdir -- "$CONF_DIR" 2>/dev/null || true
     run rmdir -- "$(dirname "$OLD_CONF")" 2>/dev/null || true
     run systemctl daemon-reload || true
@@ -163,7 +164,20 @@ cmd_uninstall() {
     say "catatan: entri journal lama bisa memuat wallet mentah — pertimbangkan"
     say "        journalctl --rotate && journalctl --vacuum-time=1s secara manual"
     # Hapus salinan tool yang terpasang paling akhir (dirinya sendiri).
-    run rm -f -- "$APPLY_BIN"
+    run rm -f -- "$APPLY_BIN" || ok=0
+    # Verifikasi nyata: jangan klaim sukses kalau file inti masih menempel
+    # (mis. sudo ditolak) — operator/otomasi harus tahu instalasi belum
+    # terhapus.
+    for f in "$BIN" "$LIB" "$UNIT" "$CONF" "$APPLY_BIN"; do
+        if run test -e "$f"; then
+            say "gagal menghapus: $f"
+            ok=0
+        fi
+    done
+    if [ "$ok" != 1 ]; then
+        say "HASIL=GAGAL"
+        return 1
+    fi
     say "HASIL=UNINSTALLED"
 }
 

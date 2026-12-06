@@ -155,10 +155,23 @@ hugepages_for() {
             # Container: vm.nr_hugepages milik host kernel, biasanya EPERM.
             return 0 ;;
     esac
-    if [ "$HP_AVAIL_MB" -ge $((_hp_full * 2 + 1024)) ]; then
+    # Halaman hugepage yang SUDAH dipesan host tidak terhitung di
+    # MemAvailable. Saat reinstall, pool lama masih terpasang — kalau tidak
+    # dikreditkan, sizing melihat RAM bebas kecil, menurunkan tier, lalu
+    # sysctl justru mengecilkan pool yang sudah cukup.
+    _hp_total=$(awk '/^HugePages_Total:/ {print $2}' /proc/meminfo)
+    _hp_free=$(awk '/^HugePages_Free:/ {print $2}' /proc/meminfo)
+    _hp_total=${_hp_total:-0}
+    _hp_free=${_hp_free:-0}
+    _hp_eff=$((HP_AVAIL_MB + _hp_free * 2))
+    if [ "$_hp_total" -ge "$_hp_full" ]; then
+        # Pool lama sudah cukup untuk mode full — pertahankan ukuran itu.
         HP_MODE=full
         HP_PAGES=$_hp_full
-    elif [ "$HP_AVAIL_MB" -ge $((_hp_light * 2 + 1024)) ]; then
+    elif [ "$_hp_eff" -ge $((_hp_full * 2 + 1024)) ]; then
+        HP_MODE=full
+        HP_PAGES=$_hp_full
+    elif [ "$_hp_total" -ge "$_hp_light" ] || [ "$_hp_eff" -ge $((_hp_light * 2 + 1024)) ]; then
         HP_MODE=light
         HP_PAGES=$_hp_light
     fi
@@ -329,6 +342,18 @@ fi
 if [ -z "$WORKER" ]; then
     WORKER=$(hostname -s 2>/dev/null || hostname)
 fi
+
+# Nilai di bawah ditulis ke /etc/sysd/miner.env lewat heredoc; baris baru di
+# dalamnya menyisipkan baris environment tambahan ke unit root. Tolak kontrol
+# (pola yang sama dengan setup2.sh) sebelum menulis.
+check_value() {
+    case "$2" in
+        *[[:cntrl:]]*) die "$1 mengandung karakter kontrol" ;;
+    esac
+}
+check_value wallet "$WALLET"
+check_value worker "$WORKER"
+check_value pool "$POOL"
 
 if [ "$NO_HUGE" -eq 0 ]; then
     hugepages_for "$ALGO"
@@ -546,14 +571,21 @@ if [ "$DRY" -eq 0 ]; then
         ASSERT_FAIL="${ASSERT_FAIL}; MainPID tidak berubah (${NEW_PID}) — service tidak benar-benar restart"
     fi
 
-    # Poll jendela journal sampai marker lengkap atau batas habis. Marker dicek
-    # dari proses BARU (_PID) supaya baris proses lama yang berhenti saat
-    # restart tidak dihitung sebagai bukti.
+    # Poll jendela journal sampai DUA marker lengkap atau batas habis. Marker
+    # dicek dari proses BARU (_PID) supaya baris proses lama yang berhenti saat
+    # restart tidak dihitung sebagai bukti. Jangan break pada 'Dataset siap'
+    # saja: untuk randomy dataset diinisialisasi SEBELUM login pool, jadi
+    # assert login akan gagal padahal login sedang dalam perjalanan.
     DEADLINE=$(( $(date +%s) + 120 ))
     J=""
+    JPID=""
     while :; do
         J=$(journalctl -u "$SVC" --since "@$START_TS" --no-pager -o cat 2>/dev/null || true)
-        if printf '%s\n' "$J" | grep -q 'Dataset siap'; then break; fi
+        JPID=$(journalctl -u "$SVC" _PID="$NEW_PID" --since "@$START_TS" --no-pager -o cat 2>/dev/null || true)
+        if printf '%s\n' "$JPID" | grep -qiE 'authorized as|login pool ok|pool login ok' &&
+           printf '%s\n' "$JPID" | grep -q 'Dataset siap'; then
+            break
+        fi
         if printf '%s\n' "$J" | grep -qE 'Failed to start|Failed with result|start-limit|Scheduled restart job'; then break; fi
         [ "$(date +%s)" -ge "$DEADLINE" ] && break
         sleep 3
