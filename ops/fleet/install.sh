@@ -168,20 +168,33 @@ hugepages_for() {
     esac
     _hp_total=$(awk '/^HugePages_Total:/ {print $2}' /proc/meminfo)
     _hp_total=${_hp_total:-0}
+    # Hook uji: override nilai host supaya semua cabang bisa diuji deterministik
+    # (dipakai tes di fl; tidak mengubah perilaku tanpa env ini).
+    [ -n "${XCB_SIZING_AVAIL_MB:-}" ] && HP_AVAIL_MB=$XCB_SIZING_AVAIL_MB
+    [ -n "${XCB_SIZING_TOTAL_PAGES:-}" ] && _hp_total=$XCB_SIZING_TOTAL_PAGES
     # usable SETELAH pool dibentuk = MemAvailable + halaman yang dilepas/ditahan
     # pool saat ini. Halaman yang sudah dipesan tidak terhitung di
     # MemAvailable, jadi rumus ini sekaligus menghitung ulang kasus reinstall
     # (pool lama tidak menurunkan tier) dan kasus pool kebesaran (mengecil ke
     # 128 justru membebaskan RAM untuk miner).
     _hp_usable_full=$((HP_AVAIL_MB + 2 * (_hp_total - _hp_full)))
+    _hp_usable_none=$((HP_AVAIL_MB + 2 * _hp_total))
     _hp_usable_light=$((HP_AVAIL_MB + 2 * (_hp_total - _hp_light)))
     if [ "$_hp_usable_full" -ge "$_hp_need" ]; then
         # Miner mode full + dataset di hugepages (terbaik).
         HP_MODE=full
         HP_PAGES=$_hp_full
+    elif [ "$_hp_usable_none" -ge "$_hp_need" ]; then
+        # Miner akan mode FULL tapi pool hugepage penuh tidak muat. Hugepages
+        # mode full bersifat ALL-OR-NOTHING (miner butuh dataset+cache —
+        # 2336MB untuk bloz/conn/zcd — atau tidak sama sekali), jadi 128
+        # halaman tidak menghasilkan apa-apa dan hanya membuang RAM. Minta 0:
+        # dataset jatuh ke page 4K dengan seluruh RAM tersedia. (Kasus host
+        # ~4 GB: live-test 2026-12-06 memasang 128 halaman yang tidak dipakai.)
+        HP_MODE=none
+        HP_PAGES=0
     elif [ "$_hp_usable_light" -ge 512 ]; then
-        # Full tidak mungkin: miner full di page 4K (cache di hugepages) atau
-        # miner LIGHT dengan cache di hugepages. 128 halaman cukup untuk cache.
+        # Miner mode LIGHT: 128 halaman = cache 256MB di hugepages.
         HP_MODE=light
         HP_PAGES=$_hp_light
     fi

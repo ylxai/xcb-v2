@@ -421,7 +421,7 @@ elif [ "$CONTAINER" -eq 0 ] && [ "$HP_PAGES" -gt 0 ] && [ "$AVAIL_MB" -ge 4000 ]
 fi
 info "hugepages: sizing=${HP_PAGES} halaman mode=${HP_MODE}; host kini Total=${HP_TOTAL} Free=${HP_FREE}"
 if [ -n "$HP_LINE" ] && [ "$HP_PAGES" -eq 0 ]; then
-    warn "sizing memilih 0 halaman (container/RAM kecil) — miner jalan di page 4K (HR -20-30%)"
+    warn "sizing memilih 0 halaman (pool penuh tidak muat / RAM kecil / container) — miner jalan di page 4K (HR -20-30%)"
 fi
 ask "Pasang hugepages (${HP_PAGES} halaman = $((HP_PAGES * 2 / 1024)) GB)? ya/tidak" "$HP_DEF"
 HUGE=$REPLY_A

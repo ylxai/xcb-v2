@@ -67,7 +67,11 @@ systemd-detect-virt                                   # kvm/none = bisa systemd
 sesuai algo (randomy 288 halaman, bloz/conn/zcd 1200, light 128) dengan plafon
 RAM bebas — lihat angkanya lewat `./install.sh --print-hugepages --algo <a>`.
 Host yang RAM-nya tidak cukup jatuh ke tier berikutnya (full → light → tanpa
-hugepage) dan miner tetap jalan di page 4K, 20–30% lebih lambat.
+hugepage) dan miner tetap jalan di page 4K, 20–30% lebih lambat. Perhatikan:
+hugepages mode full bersifat **all-or-nothing** (miner butuh dataset+cache
+2336 MB untuk bloz, atau tidak sama sekali) — kalau pool penuh tidak muat,
+installer meminta **0 halaman**, bukan 128, supaya RAM tidak terbuang percuma
+(host ~4 GB adalah kasus ini: miner jalan full dengan dataset di page 4K).
 
 Catat `hostname` — itu nama worker default bila `--worker` tidak diberikan.
 
