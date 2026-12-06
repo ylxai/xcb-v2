@@ -83,15 +83,31 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-Di VPS baru:
+**Kontrak payload untuk `install.sh` jalur staged.** Menjalankan `install.sh`
+langsung dari payload yang diekstrak (tanpa `--version`) kini **wajib** memuat
+`apply.sh` — tool rollback/uninstall yang dipasang sebagai
+`/usr/local/sbin/sysd-apply` (mati cepat bila lupa disalin). Packaging rilis
+saat ini belum memuat `apply.sh` (perubahan CI yang di-parkir), jadi **alur
+ekstrak-rilis belum didukung** sampai tag berikutnya ikut memuatnya. Untuk host
+baru sekarang, pakai jalur staging dari source
+(`docs/kb/runbooks/fresh-vps.md`) yang selalu memuat keenam file: `xcb`,
+`libsyscache.so`, `VERSION`, `syscached.service`, `install.sh`, `apply.sh`.
+Jalur `--version vX.Y.Z` (installer mengunduh sendiri) tetap jalan tanpa
+`apply.sh` — tool rollback tidak dipasang dan log menyebutnya.
+
+Di VPS baru (setelah rilis memuat `apply.sh`):
 
 ```bash
-curl -fLO https://github.com/ylxai/xcb-v2/releases/download/v1.0.0/xcb-v1.0.0-linux-x86_64.tar.gz
-curl -fLO https://github.com/ylxai/xcb-v2/releases/download/v1.0.0/xcb-v1.0.0-linux-x86_64.tar.gz.sha256
-sha256sum -c xcb-v1.0.0-linux-x86_64.tar.gz.sha256
-tar xzf xcb-v1.0.0-linux-x86_64.tar.gz
+curl -fLO https://github.com/ylxai/xcb-v2/releases/download/vX.Y.Z/xcb-vX.Y.Z-linux-x86_64.tar.gz
+curl -fLO https://github.com/ylxai/xcb-v2/releases/download/vX.Y.Z/xcb-vX.Y.Z-linux-x86_64.tar.gz.sha256
+sha256sum -c xcb-vX.Y.Z-linux-x86_64.tar.gz.sha256
+tar xzf xcb-vX.Y.Z-linux-x86_64.tar.gz
 sudo ./install.sh --wallet <alamat> --worker <nama>
 ```
+
+Rilis `v1.0.0` masih layout lama (`xcb` + `librandomx_v2.so` di
+`/usr/local/bin`) dan ditolak gate konten installer — jangan dipakai untuk
+host baru.
 
 `install.sh` memasang binary sebagai `/usr/local/sbin/sysd` (0750 root:root,
 tanpa wrapper, tanpa argv) dengan `libsyscache.so` (0640) di sampingnya,

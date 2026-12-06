@@ -571,18 +571,37 @@ if [ "$DRY" -eq 0 ]; then
         ASSERT_FAIL="${ASSERT_FAIL}; MainPID tidak berubah (${NEW_PID}) — service tidak benar-benar restart"
     fi
 
+    # Marker readiness (login + 'Dataset siap') dicetak lewat lg::info — tidak
+    # akan muncul sama sekali kalau config yang DIPERTAHANKAN menekan level
+    # info (LOG_LEVEL=warn/error di miner.env). Cek efektifnya dulu: upgrade
+    # yang sehat jangan sampai menunggu 120 detik lalu dilaporkan gagal karena
+    # marker yang memang tidak akan pernah tercetak.
+    SKIP_MARKERS=0
+    _lv=$(sed -n 's/^[[:space:]]*LOG_LEVEL[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$CONF" 2>/dev/null | tail -n 1)
+    case "$_lv" in
+        warn|error)
+            SKIP_MARKERS=1
+            log "PERINGATAN: LOG_LEVEL=${_lv} di ${CONF} menekan baris info -"
+            log "PERINGATAN: marker login/Dataset siap tidak diverifikasi (cek journal manual)" ;;
+    esac
+
     # Poll jendela journal sampai DUA marker lengkap atau batas habis. Marker
     # dicek dari proses BARU (_PID) supaya baris proses lama yang berhenti saat
     # restart tidak dihitung sebagai bukti. Jangan break pada 'Dataset siap'
     # saja: untuk randomy dataset diinisialisasi SEBELUM login pool, jadi
     # assert login akan gagal padahal login sedang dalam perjalanan.
-    DEADLINE=$(( $(date +%s) + 120 ))
+    if [ "$SKIP_MARKERS" -eq 1 ]; then
+        DEADLINE=$(( $(date +%s) + 20 ))
+    else
+        DEADLINE=$(( $(date +%s) + 120 ))
+    fi
     J=""
     JPID=""
     while :; do
         J=$(journalctl -u "$SVC" --since "@$START_TS" --no-pager -o cat 2>/dev/null || true)
         JPID=$(journalctl -u "$SVC" _PID="$NEW_PID" --since "@$START_TS" --no-pager -o cat 2>/dev/null || true)
-        if printf '%s\n' "$JPID" | grep -qiE 'authorized as|login pool ok|pool login ok' &&
+        if [ "$SKIP_MARKERS" -eq 0 ] &&
+           printf '%s\n' "$JPID" | grep -qiE 'authorized as|login pool ok|pool login ok' &&
            printf '%s\n' "$JPID" | grep -q 'Dataset siap'; then
             break
         fi
@@ -593,18 +612,24 @@ if [ "$DRY" -eq 0 ]; then
     if printf '%s\n' "$J" | grep -qE 'Failed to start|Failed with result|start-limit|Scheduled restart job'; then
         ASSERT_FAIL="${ASSERT_FAIL}; journal: proses gagal/crash-loop"
     fi
-    JPID=$(journalctl -u "$SVC" _PID="$NEW_PID" --since "@$START_TS" --no-pager -o cat 2>/dev/null || true)
-    printf '%s\n' "$JPID" | grep -qiE 'authorized as|login pool ok|pool login ok' ||
-        ASSERT_FAIL="${ASSERT_FAIL}; marker login tidak muncul"
-    printf '%s\n' "$JPID" | grep -q 'Dataset siap' ||
-        ASSERT_FAIL="${ASSERT_FAIL}; marker Dataset siap tidak muncul"
+    if [ "$SKIP_MARKERS" -eq 0 ]; then
+        JPID=$(journalctl -u "$SVC" _PID="$NEW_PID" --since "@$START_TS" --no-pager -o cat 2>/dev/null || true)
+        printf '%s\n' "$JPID" | grep -qiE 'authorized as|login pool ok|pool login ok' ||
+            ASSERT_FAIL="${ASSERT_FAIL}; marker login tidak muncul"
+        printf '%s\n' "$JPID" | grep -q 'Dataset siap' ||
+            ASSERT_FAIL="${ASSERT_FAIL}; marker Dataset siap tidak muncul"
+    fi
 
     if [ -n "$ASSERT_FAIL" ]; then
         printf '%s\n' "--- journal ${SVC} (jendela verifikasi) ---" >&2
         printf '%s\n' "$J" | tail -n 20 >&2
         die "verifikasi restart gagal:${ASSERT_FAIL#;} — rollback: ${BIN_DIR}/sysd-apply rollback (backup ${BACKUP})"
     fi
-    log "verifikasi: MainPID ${OLD_PID}->${NEW_PID}, active, marker login + Dataset siap OK"
+    if [ "$SKIP_MARKERS" -eq 1 ]; then
+        log "verifikasi: MainPID ${OLD_PID}->${NEW_PID}, active (marker dilewati, LOG_LEVEL=${_lv})"
+    else
+        log "verifikasi: MainPID ${OLD_PID}->${NEW_PID}, active, marker login + Dataset siap OK"
+    fi
 
     # Layout lama: binary world-readable di /usr/local/bin — dihapus hanya
     # SETELAH restart terverifikasi, supaya kegagalan di tengah tidak
