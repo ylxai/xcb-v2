@@ -89,12 +89,14 @@ wallet_validate() {
         ISI_WALLET_CONN|CHANGE_ME) echo "stop! wallet masih placeholder"; return 0 ;;
     esac
     # T2: keluarga charset + panjang (prefix TIDAK dicek di sini — prefix tak
-    # dikenal = tier 4; jangan biarkan tier ini mematikan kasus tier di atasnya).
-    # Bech32 menerima huruf kecil ATAU besar (BIP-173), campuran = ditolak python.
+    # dikenal = tier 4). Alfabet bisa TUMPAH TINDIH: bech32 yang kebetulan tanpa
+    # '0'/'l' juga lolos charset base58 — kenali kedua keluarga, checksum yang
+    # memutuskan (jangan kunci ke kecocokan pertama).
     if printf '%s' "$a" | grep -Eq '^[1-9A-HJ-NP-Za-km-z]{25,60}$'; then
         fam=base58
-    elif printf '%s' "$a" | grep -Eq '^([a-z]{2,10}1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{20,90}|[A-Z]{2,10}1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{20,90})$'; then
-        fam=bech32
+    fi
+    if printf '%s' "$a" | grep -Eq '^([a-z]{2,10}1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{20,90}|[A-Z]{2,10}1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{20,90})$'; then
+        if [ "$fam" = base58 ]; then fam=both; else fam=bech32; fi
     fi
     if [ "$fam" = none ]; then
         echo "stop bentuk tidak dikenal (bukan keluarga base58 maupun bech32)"
@@ -171,10 +173,15 @@ def bech32_ok(s):
     if data[0] == 1:
         return n == 32
     return 2 <= n <= 40
-if fam == "base58":
-    print("ok" if b58check_ok(a) else "fail")
+if fam in ("base58", "both"):
+    b58 = b58check_ok(a)
 else:
-    print("ok" if bech32_ok(a) else "fail")
+    b58 = False
+if fam in ("bech32", "both"):
+    b32 = bech32_ok(a)
+else:
+    b32 = False
+print("ok" if (b58 or b32) else "fail")
 PYEOF
 ) || ck=skip
         case "$ck" in
@@ -261,8 +268,9 @@ if ! grep -qw avx2 /proc/cpuinfo || ! grep -qw aes /proc/cpuinfo; then
 fi
 
 if [ ! -d /run/systemd/system ]; then
-    die "systemd tidak berjalan sebagai init (PID 1) — jalankan binary langsung SETELAH build:
-  ./build/xcb -a <algo> -o <pool> -u <wallet>.<worker>   (transport pool: default otomatis)"
+    die "systemd tidak berjalan sebagai init (PID 1) — jalankan binary langsung SETELAH build,
+dari direktori TANPA pool.cfg (pool.cfg repo ikut didial lebih dulu):
+  cd /root && ./xcb -a <algo> -o <pool> -u <wallet>.<worker>   (transport pool: default otomatis)"
 fi
 ok "systemd aktif"
 
@@ -558,15 +566,18 @@ if [ "$SERVICE" = "tidak" ]; then
     # Perintah manual per backend — TANPA --tls: transport pool memakai default
     # per backend (pool default BLOZ mis. plain; --tls justru mematikan
     # pemilihan transport otomatis). conn memakai --conn-pool, bukan -o.
+    # Jalankan dari direktori TANPA pool.cfg: Config::parse membaca pool.cfg di
+    # cwd lebih dulu, dan pool bawaan repo ikut didial SEBELUM pool pilihan Anda.
     if [ "$ALGO" = "conn" ]; then
-        RUN_CMD="./build/xcb -a conn --conn-pool ${POOL} -u ${WALLET}${WORKER:+.$WORKER}"
+        RUN_CMD="${SRC_DIR}/build/xcb -a conn --conn-pool ${POOL} -u ${WALLET}${WORKER:+.$WORKER}"
     else
-        RUN_CMD="./build/xcb -a ${ALGO} -o ${POOL} -u ${WALLET}.${WORKER}"
+        RUN_CMD="${SRC_DIR}/build/xcb -a ${ALGO} -o ${POOL} -u ${WALLET}.${WORKER}"
     fi
     [ -n "$THREADS" ] && RUN_CMD="${RUN_CMD} -t ${THREADS}"
     echo
     ok "selesai — jalankan miner secara manual:"
-    printf '  %s\n  (dari %s)\n' "$RUN_CMD" "$SRC_DIR"
+    printf '  cd /root && %s\n' "$RUN_CMD"
+    printf '  (jangan dari %s — pool.cfg repo ikut didial sebelum pool pilihan Anda)\n' "$SRC_DIR"
     printf '  catatan: mode tanpa service tidak memasang unit/config/rollback tool,\n'
     printf '  dan verifikasi service dilewati — pastikan tidak ada miner lain di host.\n'
     exit 0
