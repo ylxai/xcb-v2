@@ -55,7 +55,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="Alamat bz1… tempat reward dikirim. Bisa ditempel dari clipboard."
+                android:text="Alamat bz1… (atau legacy B…) tempat reward dikirim. Bisa ditempel dari clipboard."
                 android:textColor="@color/muted"
                 android:textSize="13sp" />
 
@@ -65,7 +65,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
-                android:hint="bz1…"
+                android:hint="bz1… atau B…"
                 android:inputType="textNoSuggestions" />
 
             <Button

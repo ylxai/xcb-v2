@@ -106,7 +106,7 @@ public final class UpdateChecker {
     }
 
     /** Bandingkan versi numerik sederhana: "1.10" > "1.9", "2.0" > "1.99". */
-    private static boolean newer(String remote, String local) {
+    static boolean newer(String remote, String local) {
         String[] a = remote.split("[^0-9]+");
         String[] b = local.split("[^0-9]+");
         int n = Math.max(a.length, b.length);

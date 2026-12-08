@@ -15,6 +15,8 @@ public final class MinerConfig {
     public static final String KEY_SETUP_DONE = "setup_done";
     public static final String KEY_AUTOSTART = "autostart";
     public static final String KEY_UPDATE_CHECK = "update_check";
+    public static final String KEY_UPDATE_VERSION = "update_version";
+    public static final String KEY_UPDATE_URL = "update_url";
 
     public static final String ALGO = "bloz";
     public static final String DEFAULT_POOL = "eu.rplant.xyz:7170";
@@ -61,6 +63,22 @@ public final class MinerConfig {
 
     public static long lastUpdateCheck(Context c) {
         return prefs(c).getLong(KEY_UPDATE_CHECK, 0);
+    }
+
+    /** Update yang sudah ditemukan, bertahan agar banner tidak hilang saat activity re-create. */
+    public static String updateVersion(Context c) {
+        return prefs(c).getString(KEY_UPDATE_VERSION, "");
+    }
+
+    public static String updateUrl(Context c) {
+        return prefs(c).getString(KEY_UPDATE_URL, "");
+    }
+
+    public static void setUpdate(Context c, String version, String url) {
+        prefs(c).edit()
+                .putString(KEY_UPDATE_VERSION, version == null ? "" : version)
+                .putString(KEY_UPDATE_URL, url == null ? "" : url)
+                .apply();
     }
 
     public static void save(Context c, String pool, String wallet, String worker, String threads) {

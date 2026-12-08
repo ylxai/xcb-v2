@@ -251,7 +251,7 @@ public class MainActivity extends Activity {
     private void onNext() {
         if (step == STEP_WALLET) {
             String wallet = walletInput.getText().toString().trim();
-            if (!wallet.startsWith("bz1") || wallet.length() < 42) {
+            if (!validWallet(wallet)) {
                 walletError.setVisibility(View.VISIBLE);
                 return;
             }
@@ -276,6 +276,25 @@ public class MainActivity extends Activity {
                 resolvedWorker(), threads);
         startMining();
         showDashboard();
+    }
+
+    /**
+     * bz1… (bech32) atau legacy Base58 P2PKH `B…` (getnewaddress "" legacy).
+     * Miner/pool menerima keduanya; jangan kunci pengguna legacy di wizard.
+     */
+    private boolean validWallet(String w) {
+        if (w.startsWith("bz1")) return w.length() >= 42;
+        if (w.startsWith("B") && w.length() >= 26 && w.length() <= 35) {
+            for (int i = 1; i < w.length(); i++) {
+                char c = w.charAt(i);
+                boolean b58 = (c >= '1' && c <= '9') || (c >= 'A' && c <= 'H')
+                        || (c >= 'J' && c <= 'N') || (c >= 'P' && c <= 'Z')
+                        || (c >= 'a' && c <= 'k') || (c >= 'm' && c <= 'z');
+                if (!b58) return false;
+            }
+            return true;
+        }
+        return false;
     }
 
     private String wizardPool() {
@@ -495,9 +514,26 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------- update
 
     private void maybeCheckUpdate() {
+        restoreUpdateBanner();
         long last = MinerConfig.lastUpdateCheck(this);
         if (System.currentTimeMillis() - last < 6L * 60 * 60 * 1000) return;
         checkUpdate(false);
+    }
+
+    /** Tampilkan lagi update yang sudah ditemukan (activity bisa re-create). */
+    private void restoreUpdateBanner() {
+        String version = MinerConfig.updateVersion(this);
+        String url = MinerConfig.updateUrl(this);
+        if (version.isEmpty() || url.isEmpty()) return;
+        if (!UpdateChecker.newer(version, versionName())) {
+            // Versi itu sudah terpasang (mis. APK baru): bersihkan cache.
+            MinerConfig.setUpdate(this, "", "");
+            updateBanner.setVisibility(View.GONE);
+            return;
+        }
+        updateUrl = url;
+        updateBanner.setVisibility(View.VISIBLE);
+        updateText.setText("Versi baru " + version + " tersedia");
     }
 
     private void checkUpdate(boolean manual) {
@@ -511,11 +547,13 @@ public class MainActivity extends Activity {
             }
             MinerConfig.setLastUpdateCheck(this, System.currentTimeMillis());
             if (update == null) {
+                MinerConfig.setUpdate(this, "", "");
                 updateBanner.setVisibility(View.GONE);
                 if (manual) updateStatus.setText("Sudah versi terbaru.");
                 return;
             }
             updateUrl = update.url;
+            MinerConfig.setUpdate(this, update.version, update.url);
             updateBanner.setVisibility(View.VISIBLE);
             updateText.setText("Versi baru " + update.version + " tersedia");
             if (manual) updateStatus.setText("Tersedia " + update.version);
