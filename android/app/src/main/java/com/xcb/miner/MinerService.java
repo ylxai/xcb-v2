@@ -8,7 +8,9 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.PowerManager;
 
 import java.io.BufferedReader;
@@ -54,6 +56,9 @@ public class MinerService extends Service {
     // Menyelaraskan publikasi `process` dengan stopMining(): tanpa ini, Stop yang
     // diketuk saat biner masih diekstrak akan meninggalkan proses yatim yang
     // terus menambang tanpa foreground service.
+    // Teardown diposting ke main thread supaya serial dengan onStartCommand/
+    // stopMining: cek sesi dan pembersihan tidak bisa disela start sesi baru.
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Object procLock = new Object();
     private Process process;
     private PowerManager.WakeLock wakeLock;
@@ -226,10 +231,12 @@ public class MinerService extends Service {
             }
             pumpOutput(p.getInputStream(), mySession);
         } catch (Exception e) {
-            if (session.get() == mySession) {
-                appendLog("ERROR: " + e);
+            final Exception err = e;
+            mainHandler.post(() -> {
+                if (session.get() != mySession) return;
+                appendLog("ERROR: " + err);
                 stopSelf();
-            }
+            });
         }
     }
 
@@ -243,13 +250,16 @@ public class MinerService extends Service {
             if (running.get()) appendLog("ERROR: output stream terputus: " + e);
         }
         // Sesi sudah diganti (restart dengan konfigurasi baru) atau dihentikan
-        // eksplisit: jangan tutup service yang sekarang menambang.
-        if (session.get() != mySession) return;
-        appendLog("== proses miner berakhir ==");
-        running.set(false);
-        startedAt = 0;
-        stopForeground(true);
-        stopSelf();
+        // eksplisit: jangan tutup service yang sekarang menambang. Cek dan
+        // pembersihan berjalan di main thread, serial dengan onStartCommand.
+        mainHandler.post(() -> {
+            if (session.get() != mySession) return;
+            appendLog("== proses miner berakhir ==");
+            running.set(false);
+            startedAt = 0;
+            stopForeground(true);
+            stopSelf();
+        });
     }
 
     /** Ekstrak bin/xcb + lib/libsyscache.so dari assets ke filesDir/miner. */
