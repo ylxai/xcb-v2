@@ -107,8 +107,12 @@ public final class UpdateChecker {
 
     /** Bandingkan versi numerik sederhana: "1.10" > "1.9", "2.0" > "1.99". */
     static boolean newer(String remote, String local) {
-        String[] a = remote.split("[^0-9]+");
-        String[] b = local.split("[^0-9]+");
+        // Tag rilis memakai awalan "v"; tanpa ini "v1.2" terbaca sebagai
+        // [kosong, 1, 2] dan tidak pernah dianggap lebih baru dari "1.1".
+        String a0 = stripV(remote);
+        String b0 = stripV(local);
+        String[] a = a0.split("[^0-9]+");
+        String[] b = b0.split("[^0-9]+");
         int n = Math.max(a.length, b.length);
         for (int i = 0; i < n; i++) {
             int x = numberAt(a, i);
@@ -116,6 +120,11 @@ public final class UpdateChecker {
             if (x != y) return x > y;
         }
         return false;
+    }
+
+    private static String stripV(String v) {
+        if (v == null) return "";
+        return (v.startsWith("v") || v.startsWith("V")) ? v.substring(1) : v;
     }
 
     private static int numberAt(String[] parts, int i) {
