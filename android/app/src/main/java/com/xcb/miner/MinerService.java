@@ -3,7 +3,9 @@ package com.xcb.miner;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 import android.os.IBinder;
@@ -17,6 +19,8 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Foreground service yang mengekstrak biner xcb dari assets lalu menjalankannya
@@ -34,9 +38,15 @@ public class MinerService extends Service {
 
     private static final String CHANNEL_ID = "miner";
     private static final String PREFS = "miner";
+    private static final int NOTIFICATION_ID = 1;
+    private static final Pattern HR_LINE =
+            Pattern.compile("HR\\s+(\\d+)\\s+H/s\\s*\\|\\s*found\\s+(\\d+)");
 
     // Static supaya Activity bisa membaca status sebenarnya setelah re-create.
     private static final AtomicBoolean running = new AtomicBoolean(false);
+    private static volatile long startedAt = 0;
+    private static volatile int lastHr = -1;
+    private static volatile int lastFound = 0;
     // Menyelaraskan publikasi `process` dengan stopMining(): tanpa ini, Stop yang
     // diketuk saat biner masih diekstrak akan meninggalkan proses yatim yang
     // terus menambang tanpa foreground service.
@@ -50,6 +60,30 @@ public class MinerService extends Service {
 
     public static boolean isRunning() {
         return running.get();
+    }
+
+    /** Waktu mulai sesi mining (epoch ms), 0 kalau tidak jalan. */
+    public static long getStartedAt() {
+        return startedAt;
+    }
+
+    public static int getLastHr() {
+        return lastHr;
+    }
+
+    public static int getLastFound() {
+        return lastFound;
+    }
+
+    public static Intent buildStartIntent(Context context, String pool, String wallet,
+                                          String worker, String threads) {
+        Intent i = new Intent(context, MinerService.class);
+        i.putExtra(EXTRA_POOL, pool);
+        i.putExtra(EXTRA_WALLET, wallet);
+        i.putExtra(EXTRA_WORKER, worker);
+        i.putExtra(EXTRA_ALGO, MinerConfig.ALGO);
+        if (threads != null && !threads.isEmpty()) i.putExtra(EXTRA_THREADS, threads);
+        return i;
     }
 
     private void saveConfig(String pool, String wallet, String worker, String algo,
@@ -78,6 +112,7 @@ public class MinerService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
             stopMining();
+            stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -119,7 +154,10 @@ public class MinerService extends Service {
             saveConfig(pool, wallet, worker, algo, threads);
         }
 
-        startForeground(1, buildNotification("Mining " + algo + " …"));
+        startedAt = System.currentTimeMillis();
+        lastHr = -1;
+        lastFound = 0;
+        startForeground(NOTIFICATION_ID, buildNotification("Menyiapkan miner…"));
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "xcb:miner");
         wakeLock.acquire();
@@ -191,6 +229,8 @@ public class MinerService extends Service {
         }
         appendLog("== proses miner berakhir ==");
         running.set(false);
+        startedAt = 0;
+        stopForeground(true);
         stopSelf();
     }
 
@@ -218,10 +258,20 @@ public class MinerService extends Service {
             out.write((line + "\n").getBytes());
         } catch (IOException ignored) {
         }
+        Matcher m = HR_LINE.matcher(line);
+        if (m.find()) {
+            try {
+                lastHr = Integer.parseInt(m.group(1));
+                lastFound = Integer.parseInt(m.group(2));
+            } catch (NumberFormatException ignored) {
+            }
+            updateNotification();
+        }
     }
 
     private void stopMining() {
         running.set(false);
+        startedAt = 0;
         Process p;
         synchronized (procLock) {
             p = process;
@@ -238,6 +288,7 @@ public class MinerService extends Service {
     public void onDestroy() {
         stopMining();
         appendLog("== service dihentikan ==");
+        stopForeground(true);
         super.onDestroy();
     }
 
@@ -246,13 +297,25 @@ public class MinerService extends Service {
         return null;
     }
 
+    private void updateNotification() {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        nm.notify(NOTIFICATION_ID, buildNotification(notificationText()));
+    }
+
+    private String notificationText() {
+        long ms = startedAt == 0 ? 0 : System.currentTimeMillis() - startedAt;
+        String hr = lastHr < 0 ? "—" : String.valueOf(lastHr);
+        return "HR " + hr + " H/s · " + lastFound + " share · " + LogParser.uptime(ms);
+    }
+
     private Notification buildNotification(String text) {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         Notification.Builder nb;
         if (Build.VERSION.SDK_INT >= 26) {
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 NotificationChannel ch = new NotificationChannel(
-                        CHANNEL_ID, "Mining", NotificationManager.IMPORTANCE_LOW);
+                        CHANNEL_ID, "Mining BLOZ", NotificationManager.IMPORTANCE_LOW);
+                ch.setDescription("Status miner dan tombol Stop");
                 nm.createNotificationChannel(ch);
             }
             nb = new Notification.Builder(this, CHANNEL_ID);
@@ -260,9 +323,19 @@ public class MinerService extends Service {
             // Builder(context, channelId) hanya ada sejak API 26.
             nb = new Notification.Builder(this);
         }
-        nb.setContentTitle("xcb miner")
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+        PendingIntent open = PendingIntent.getActivity(this, 0,
+                new Intent(this, MainActivity.class), flags);
+        PendingIntent stop = PendingIntent.getService(this, 1,
+                new Intent(this, MinerService.class).setAction(ACTION_STOP), flags);
+        nb.setContentTitle("BLOZ Miner")
                 .setContentText(text)
-                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setSmallIcon(R.drawable.ic_stat_miner)
+                .setContentIntent(open)
+                .addAction(new Notification.Action.Builder(
+                        android.R.drawable.ic_media_pause, "Stop", stop).build())
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
                 .setOngoing(true);
         return nb.build();
     }

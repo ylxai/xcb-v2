@@ -1,0 +1,125 @@
+package com.xcb.miner;
+
+import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.os.Handler;
+import android.os.Looper;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+
+/**
+ * Cek rilis GitHub. Hanya rilis yang punya aset .apk yang dianggap update,
+ * jadi rilis tarball Linux tidak memicu banner.
+ */
+public final class UpdateChecker {
+    public interface Callback {
+        void onResult(Update update);
+    }
+
+    public static final class Update {
+        public final String version;
+        public final String url;
+
+        Update(String version, String url) {
+            this.version = version;
+            this.url = url;
+        }
+    }
+
+    private static final String API =
+            "https://api.github.com/repos/ylxai/xcb-v2/releases?per_page=20";
+
+    private UpdateChecker() {
+    }
+
+    public static void check(Context context, Callback callback) {
+        final Context app = context.getApplicationContext();
+        final Handler main = new Handler(Looper.getMainLooper());
+        new Thread(() -> {
+            Update result = null;
+            try {
+                String current = versionName(app);
+                HttpURLConnection c = (HttpURLConnection) new URL(API).openConnection();
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(8000);
+                c.setRequestProperty("User-Agent", "bloz-miner-android");
+                c.setRequestProperty("Accept", "application/vnd.github+json");
+                if (c.getResponseCode() == 200) {
+                    StringBuilder sb = new StringBuilder();
+                    try (BufferedReader br =
+                                 new BufferedReader(new InputStreamReader(c.getInputStream()))) {
+                        String line;
+                        while ((line = br.readLine()) != null) sb.append(line);
+                    }
+                    JSONArray releases = new JSONArray(sb.toString());
+                    for (int i = 0; i < releases.length(); i++) {
+                        JSONObject rel = releases.getJSONObject(i);
+                        if (rel.optBoolean("draft")) continue;
+                        String apkUrl = apkAsset(rel.optJSONArray("assets"));
+                        if (apkUrl == null) continue;
+                        String tag = rel.optString("tag_name", "");
+                        String version = tag.startsWith("v") ? tag.substring(1) : tag;
+                        if (newer(version, current)) {
+                            String page = rel.optString("html_url", apkUrl);
+                            result = new Update(tag, page);
+                        }
+                        break;
+                    }
+                }
+                c.disconnect();
+            } catch (Exception ignored) {
+            }
+            final Update res = result;
+            main.post(() -> callback.onResult(res));
+        }, "update-check").start();
+    }
+
+    private static String apkAsset(JSONArray assets) {
+        if (assets == null) return null;
+        for (int j = 0; j < assets.length(); j++) {
+            JSONObject a = assets.optJSONObject(j);
+            if (a == null) continue;
+            if (a.optString("name", "").endsWith(".apk")) {
+                return a.optString("browser_download_url", null);
+            }
+        }
+        return null;
+    }
+
+    private static String versionName(Context c) {
+        try {
+            PackageInfo pi = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
+            return pi.versionName == null ? "0" : pi.versionName;
+        } catch (Exception e) {
+            return "0";
+        }
+    }
+
+    /** Bandingkan versi numerik sederhana: "1.10" > "1.9", "2.0" > "1.99". */
+    private static boolean newer(String remote, String local) {
+        String[] a = remote.split("[^0-9]+");
+        String[] b = local.split("[^0-9]+");
+        int n = Math.max(a.length, b.length);
+        for (int i = 0; i < n; i++) {
+            int x = numberAt(a, i);
+            int y = numberAt(b, i);
+            if (x != y) return x > y;
+        }
+        return false;
+    }
+
+    private static int numberAt(String[] parts, int i) {
+        if (i >= parts.length || parts[i].isEmpty()) return 0;
+        try {
+            return Integer.parseInt(parts[i]);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+}

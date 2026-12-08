@@ -7,6 +7,9 @@ def repoRoot = rootProject.projectDir.parentFile
 def abi = (findProperty('xcbAbi') ?: 'x86_64').toString()
 def apiLevel = 28
 def assetsDir = file("$buildDir/xcb-assets")
+// CI mengisi ini dari tag rilis; build lokal memakai default.
+def appVersionName = (findProperty('xcbVersionName') ?: '1.1').toString()
+def appVersionCode = (findProperty('xcbVersionCode') ?: '2').toString().toInteger()
 
 android {
     namespace 'com.xcb.miner'
@@ -20,8 +23,8 @@ android {
         // APK ini di-sideload (Play Store melarang penambang crypto), target 28
         // masih bisa dipasang dan JIT tetap hidup — sama seperti Termux.
         targetSdk 28
-        versionCode 1
-        versionName '1.0'
+        versionCode appVersionCode
+        versionName appVersionName
     }
 
     sourceSets {

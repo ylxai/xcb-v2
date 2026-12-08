@@ -1,154 +1,514 @@
 package com.xcb.miner;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.InputType;
-import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
+import java.text.NumberFormat;
+import java.util.List;
 
-/** Layar tunggal: wallet/pool/worker, tombol start/stop, dan log miner. */
+/**
+ * Wizard 3 langkah untuk setup pertama, lalu dashboard mining (HR, share,
+ * uptime, log) dan layar pengaturan.
+ */
 public class MainActivity extends Activity {
-    private EditText walletInput;
-    private EditText poolInput;
-    private EditText workerInput;
-    private EditText threadsInput;
-    private Button toggleButton;
-    private TextView logView;
+    private static final int STEP_WALLET = 0;
+    private static final int STEP_POOL = 1;
+    private static final int STEP_THREADS = 2;
+
+    private int step = STEP_WALLET;
+    private boolean showLog = false;
+    private String updateUrl;
+
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private boolean mining = false;
+    private final Runnable ticker = new Runnable() {
+        @Override
+        public void run() {
+            refreshDashboard();
+            handler.postDelayed(this, 1000);
+        }
+    };
+
+    private View wizardView, dashboardView, settingsView;
+    private LinearLayout walletStep, poolStep, threadsStep;
+    private TextView stepLabel, walletError, wizardSummary;
+    private EditText walletInput, customPoolInput, workerInput, threadsInput;
+    private RadioGroup poolGroup;
+    private CheckBox autoThreads;
+    private Button backButton, nextButton;
+
+    private TextView statusChip, hrValue, statsLine, poolValue, workerValue;
+    private Button toggleButton;
+    private TextView tabSummary, tabLog, summaryList, logText;
+    private ScrollView summaryScroll, logScroll;
+    private LinearLayout updateBanner;
+    private TextView updateText;
+    private Button updateButton;
+
+    private TextView settingsWallet, settingsVersion, updateStatus;
+    private RadioGroup settingsPoolGroup;
+    private EditText settingsCustomPool, settingsWorker, settingsThreads;
+    private CheckBox settingsAutoThreads;
+    private Switch settingsAutostart;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+        bindViews();
+        wireListeners();
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(24, 24, 24, 24);
-
-        poolInput = addField(root, "Pool", "eu.rplant.xyz:7170", InputType.TYPE_CLASS_TEXT);
-        walletInput = addField(root, "Wallet", "", InputType.TYPE_CLASS_TEXT);
-        workerInput = addField(root, "Worker", "apk", InputType.TYPE_CLASS_TEXT);
-        threadsInput = addField(root, "Threads (kosong = auto)", "",
-                InputType.TYPE_CLASS_NUMBER);
-        threadsInput.setHint("auto");
-
-        toggleButton = new Button(this);
-        toggleButton.setText("Start mining BLOZ");
-        toggleButton.setOnClickListener(this::onToggle);
-        root.addView(toggleButton);
-
-        logView = new TextView(this);
-        logView.setTypeface(Typeface.MONOSPACE);
-        logView.setTextSize(11);
-        logView.setPadding(0, 16, 0, 0);
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(logView);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
-        root.addView(scroll, lp);
-
-        setContentView(root);
-        handler.postDelayed(this::refreshLog, 500);
+        if (MinerConfig.setupDone(this)) {
+            showDashboard();
+        } else {
+            prefillWizard();
+            showWizard(STEP_WALLET);
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        // Activity bisa di-recreate (rotasi/buka ulang) sementara service tetap
-        // jalan — jangan percaya flag lokal, baca status service.
-        setMining(MinerService.isRunning());
+        handler.removeCallbacks(ticker);
+        handler.post(ticker);
+        if (dashboardView.getVisibility() == View.VISIBLE) maybeCheckUpdate();
     }
 
     @Override
-    protected void onDestroy() {
-        // Hentikan polling: kalau tidak, callback terus mem-post dirinya sendiri
-        // dan menahan Activity lama beserta view-nya.
-        handler.removeCallbacksAndMessages(null);
-        super.onDestroy();
+    protected void onPause() {
+        handler.removeCallbacks(ticker);
+        super.onPause();
     }
 
-    private EditText addField(LinearLayout root, String label, String value, int inputType) {
-        TextView tv = new TextView(this);
-        tv.setText(label);
-        tv.setPadding(0, 12, 0, 0);
-        root.addView(tv);
-        EditText et = new EditText(this);
-        et.setSingleLine(true);
-        et.setInputType(inputType);
-        et.setText(value);
-        root.addView(et);
-        return et;
+    private void bindViews() {
+        wizardView = findViewById(R.id.wizardView);
+        dashboardView = findViewById(R.id.dashboardView);
+        settingsView = findViewById(R.id.settingsView);
+
+        stepLabel = findViewById(R.id.stepLabel);
+        walletStep = findViewById(R.id.walletStep);
+        poolStep = findViewById(R.id.poolStep);
+        threadsStep = findViewById(R.id.threadsStep);
+        walletInput = findViewById(R.id.walletInput);
+        walletError = findViewById(R.id.walletError);
+        customPoolInput = findViewById(R.id.customPoolInput);
+        workerInput = findViewById(R.id.workerInput);
+        threadsInput = findViewById(R.id.threadsInput);
+        autoThreads = findViewById(R.id.autoThreads);
+        poolGroup = findViewById(R.id.poolGroup);
+        wizardSummary = findViewById(R.id.wizardSummary);
+        backButton = findViewById(R.id.backButton);
+        nextButton = findViewById(R.id.nextButton);
+
+        statusChip = findViewById(R.id.statusChip);
+        hrValue = findViewById(R.id.hrValue);
+        statsLine = findViewById(R.id.statsLine);
+        poolValue = findViewById(R.id.poolValue);
+        workerValue = findViewById(R.id.workerValue);
+        toggleButton = findViewById(R.id.toggleButton);
+        updateBanner = findViewById(R.id.updateBanner);
+        updateText = findViewById(R.id.updateText);
+        updateButton = findViewById(R.id.updateButton);
+        tabSummary = findViewById(R.id.tabSummary);
+        tabLog = findViewById(R.id.tabLog);
+        summaryList = findViewById(R.id.summaryList);
+        logText = findViewById(R.id.logText);
+        summaryScroll = findViewById(R.id.summaryScroll);
+        logScroll = findViewById(R.id.logScroll);
+
+        settingsWallet = findViewById(R.id.settingsWallet);
+        settingsVersion = findViewById(R.id.settingsVersion);
+        updateStatus = findViewById(R.id.updateStatus);
+        settingsPoolGroup = findViewById(R.id.settingsPoolGroup);
+        settingsCustomPool = findViewById(R.id.settingsCustomPool);
+        settingsWorker = findViewById(R.id.settingsWorker);
+        settingsThreads = findViewById(R.id.settingsThreads);
+        settingsAutoThreads = findViewById(R.id.settingsAutoThreads);
+        settingsAutostart = findViewById(R.id.settingsAutostart);
     }
 
-    private void onToggle(View v) {
-        if (mining) {
-            Intent i = new Intent(this, MinerService.class);
-            i.setAction(MinerService.ACTION_STOP);
-            startService(i);
-            setMining(false);
-            return;
-        }
-        String wallet = walletInput.getText().toString().trim();
-        if (wallet.isEmpty()) {
-            walletInput.setError("wallet wajib diisi");
-            return;
-        }
-        Intent i = new Intent(this, MinerService.class);
-        i.putExtra(MinerService.EXTRA_POOL, poolInput.getText().toString().trim());
-        i.putExtra(MinerService.EXTRA_WALLET, wallet);
-        i.putExtra(MinerService.EXTRA_WORKER, workerInput.getText().toString().trim());
-        i.putExtra(MinerService.EXTRA_ALGO, "bloz");
-        String threads = threadsInput.getText().toString().trim();
-        if (!threads.isEmpty()) {
-            // Miner mengubah nilai -t di luar rentang menjadi 0 (auto) tanpa
-            // pesan; tolak di sini supaya permintaan user tidak diam-diam berubah.
-            int n;
-            try {
-                n = Integer.parseInt(threads);
-            } catch (NumberFormatException e) {
-                n = -1;
+    private void wireListeners() {
+        findViewById(R.id.pasteButton).setOnClickListener(v -> pasteWallet());
+        poolGroup.setOnCheckedChangeListener((g, id) ->
+                customPoolInput.setVisibility(id == R.id.poolCustom ? View.VISIBLE : View.GONE));
+        autoThreads.setOnCheckedChangeListener((b, checked) ->
+                threadsInput.setVisibility(checked ? View.GONE : View.VISIBLE));
+        backButton.setOnClickListener(v -> {
+            if (step > STEP_WALLET) {
+                step--;
+                updateWizard();
             }
-            if (n < 1 || n > 4096) {
-                threadsInput.setError("isi 1-4096");
+        });
+        nextButton.setOnClickListener(v -> onNext());
+
+        toggleButton.setOnClickListener(v -> {
+            if (MinerService.isRunning()) {
+                startService(new Intent(this, MinerService.class)
+                        .setAction(MinerService.ACTION_STOP));
+            } else if (MinerConfig.setupDone(this)) {
+                startMining();
+            } else {
+                prefillWizard();
+                showWizard(STEP_WALLET);
+            }
+        });
+
+        findViewById(R.id.settingsButton).setOnClickListener(v -> openSettings());
+        findViewById(R.id.settingsBack).setOnClickListener(v -> showDashboard());
+        findViewById(R.id.settingsSave).setOnClickListener(v -> saveSettings());
+        findViewById(R.id.resetWizardButton).setOnClickListener(v -> {
+            MinerConfig.clearSetup(this);
+            prefillWizard();
+            showWizard(STEP_WALLET);
+        });
+        settingsPoolGroup.setOnCheckedChangeListener((g, id) ->
+                settingsCustomPool.setVisibility(
+                        id == R.id.settingsPoolCustom ? View.VISIBLE : View.GONE));
+        settingsAutoThreads.setOnCheckedChangeListener((b, checked) ->
+                settingsThreads.setVisibility(checked ? View.GONE : View.VISIBLE));
+        findViewById(R.id.checkUpdateButton).setOnClickListener(v -> checkUpdate(true));
+
+        tabSummary.setOnClickListener(v -> setTab(false));
+        tabLog.setOnClickListener(v -> setTab(true));
+        updateButton.setOnClickListener(v -> {
+            if (updateUrl != null) {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(updateUrl)));
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- wizard
+
+    private void prefillWizard() {
+        String wallet = MinerConfig.wallet(this);
+        if (!wallet.isEmpty()) walletInput.setText(wallet);
+        workerInput.setText(MinerConfig.worker(this));
+        selectPool(poolGroup, MinerConfig.pool(this));
+        String threads = MinerConfig.threads(this);
+        autoThreads.setChecked(threads.isEmpty());
+        threadsInput.setVisibility(threads.isEmpty() ? View.GONE : View.VISIBLE);
+        threadsInput.setText(threads);
+        walletError.setVisibility(View.GONE);
+        step = STEP_WALLET;
+    }
+
+    private void showWizard(int newStep) {
+        step = newStep;
+        wizardView.setVisibility(View.VISIBLE);
+        dashboardView.setVisibility(View.GONE);
+        settingsView.setVisibility(View.GONE);
+        updateWizard();
+    }
+
+    private void updateWizard() {
+        walletStep.setVisibility(step == STEP_WALLET ? View.VISIBLE : View.GONE);
+        poolStep.setVisibility(step == STEP_POOL ? View.VISIBLE : View.GONE);
+        threadsStep.setVisibility(step == STEP_THREADS ? View.VISIBLE : View.GONE);
+        stepLabel.setText("Langkah " + (step + 1) + " dari 3");
+        backButton.setVisibility(step == STEP_WALLET ? View.INVISIBLE : View.VISIBLE);
+        nextButton.setText(step == STEP_THREADS ? "Mulai mining" : "Lanjut");
+        if (step == STEP_THREADS) wizardSummary.setText(buildSummary());
+    }
+
+    private String buildSummary() {
+        String wallet = walletInput.getText().toString().trim();
+        String shown = wallet.length() > 16
+                ? wallet.substring(0, 10) + "…" + wallet.substring(wallet.length() - 6)
+                : wallet;
+        String threads = autoThreads.isChecked() ? "otomatis"
+                : threadsInput.getText().toString().trim();
+        return "Wallet   " + shown + "\n"
+                + "Pool     " + wizardPool() + "\n"
+                + "Worker   " + resolvedWorker() + "\n"
+                + "Threads  " + threads;
+    }
+
+    private void onNext() {
+        if (step == STEP_WALLET) {
+            String wallet = walletInput.getText().toString().trim();
+            if (!wallet.startsWith("bz1") || wallet.length() < 42) {
+                walletError.setVisibility(View.VISIBLE);
                 return;
             }
-            i.putExtra(MinerService.EXTRA_THREADS, threads);
+            walletError.setVisibility(View.GONE);
+            step = STEP_POOL;
+            updateWizard();
+            return;
         }
-        startService(i);
-        setMining(true);
-    }
-
-    private void setMining(boolean on) {
-        mining = on;
-        toggleButton.setText(on ? "Stop" : "Start mining BLOZ");
-    }
-
-    private void refreshLog() {
-        File f = new File(getFilesDir(), MinerService.LOG_FILE);
-        if (f.exists()) {
-            StringBuilder sb = new StringBuilder();
-            try (BufferedReader br = new BufferedReader(new FileReader(f))) {
-                String line;
-                while ((line = br.readLine()) != null) sb.append(line).append('\n');
-            } catch (IOException ignored) {
+        if (step == STEP_POOL) {
+            String pool = wizardPool();
+            if (pool.isEmpty() || !pool.contains(":")) {
+                customPoolInput.setError("contoh: host:port");
+                return;
             }
-            logView.setText(sb.toString());
+            step = STEP_THREADS;
+            updateWizard();
+            return;
         }
-        handler.postDelayed(this::refreshLog, 1000);
+        String threads = resolveThreads(autoThreads, threadsInput);
+        if (threads == null) return;
+        MinerConfig.save(this, wizardPool(), walletInput.getText().toString().trim(),
+                resolvedWorker(), threads);
+        startMining();
+        showDashboard();
+    }
+
+    private String wizardPool() {
+        int id = poolGroup.getCheckedRadioButtonId();
+        if (id == R.id.poolCustom) return customPoolInput.getText().toString().trim();
+        if (id == R.id.poolAsia) return MinerConfig.POOL_PRESETS[1][1];
+        if (id == R.id.poolNa) return MinerConfig.POOL_PRESETS[2][1];
+        if (id == R.id.poolOfficial) return MinerConfig.POOL_PRESETS[3][1];
+        return MinerConfig.POOL_PRESETS[0][1];
+    }
+
+    private String resolvedWorker() {
+        String worker = workerInput.getText().toString().trim();
+        return worker.isEmpty() ? MinerConfig.defaultWorker() : worker;
+    }
+
+    private void pasteWallet() {
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm == null || !cm.hasPrimaryClip()) return;
+        ClipData clip = cm.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) return;
+        CharSequence text = clip.getItemAt(0).coerceToText(this);
+        if (text != null) walletInput.setText(text.toString().trim());
+    }
+
+    // ------------------------------------------------------------- dashboard
+
+    private void showDashboard() {
+        wizardView.setVisibility(View.GONE);
+        settingsView.setVisibility(View.GONE);
+        dashboardView.setVisibility(View.VISIBLE);
+        refreshDashboard();
+        maybeCheckUpdate();
+    }
+
+    private void setTab(boolean log) {
+        showLog = log;
+        tabSummary.setTextColor(getColor(log ? R.color.muted : R.color.accent));
+        tabSummary.setTypeface(null, log ? Typeface.NORMAL : Typeface.BOLD);
+        tabLog.setTextColor(getColor(log ? R.color.accent : R.color.muted));
+        tabLog.setTypeface(null, log ? Typeface.BOLD : Typeface.NORMAL);
+        summaryScroll.setVisibility(log ? View.GONE : View.VISIBLE);
+        logScroll.setVisibility(log ? View.VISIBLE : View.GONE);
+        refreshDashboard();
+    }
+
+    private void refreshDashboard() {
+        if (dashboardView.getVisibility() != View.VISIBLE) return;
+        String log = readLog();
+        LogParser.Stats st = LogParser.parse(log);
+        boolean running = MinerService.isRunning();
+
+        hrValue.setText(st.hr >= 0 ? NumberFormat.getIntegerInstance().format(st.hr) : "—");
+        long ms = running && MinerService.getStartedAt() > 0
+                ? System.currentTimeMillis() - MinerService.getStartedAt() : 0;
+        statsLine.setText(st.found + " share · " + st.rejected + " ditolak · "
+                + (running ? LogParser.uptime(ms) : "berhenti"));
+
+        if (running) {
+            boolean ready = st.hr >= 0;
+            statusChip.setText(ready ? "MINING" : "MENYIAPKAN");
+            statusChip.setTextColor(getColor(ready ? R.color.green : R.color.accent));
+        } else {
+            statusChip.setText("BERHENTI");
+            statusChip.setTextColor(getColor(R.color.red));
+        }
+        toggleButton.setText(running ? "Stop mining" : "Mulai mining");
+        poolValue.setText(MinerConfig.pool(this));
+        workerValue.setText(MinerConfig.worker(this));
+
+        if (showLog) {
+            logText.setText(log.isEmpty() ? "Belum ada log." : log);
+            scrollToBottom(logScroll);
+        } else {
+            summaryList.setText(summaryText(log));
+            scrollToBottom(summaryScroll);
+        }
+    }
+
+    private String summaryText(String log) {
+        List<String> events = LogParser.events(log, 80);
+        if (events.isEmpty()) return "Belum ada aktivitas.";
+        StringBuilder sb = new StringBuilder();
+        for (String e : events) sb.append("• ").append(e).append('\n');
+        return sb.toString().trim();
+    }
+
+    private void scrollToBottom(ScrollView view) {
+        view.post(() -> view.fullScroll(View.FOCUS_DOWN));
+    }
+
+    private String readLog() {
+        File f = new File(getFilesDir(), MinerService.LOG_FILE);
+        if (!f.exists()) return "";
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader br = new BufferedReader(new FileReader(f))) {
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line).append('\n');
+        } catch (IOException ignored) {
+        }
+        return sb.toString();
+    }
+
+    private void startMining() {
+        // Android 13+ menyembunyikan notifikasi (termasuk notifikasi service
+        // foreground) sampai izin POST_NOTIFICATIONS diberikan. targetSdk 28
+        // tidak memunculkan dialog otomatis di semua perangkat, jadi minta
+        // eksplisit; service tetap jalan walau izin ditolak.
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+        }
+        Intent i = MinerService.buildStartIntent(this,
+                MinerConfig.pool(this), MinerConfig.wallet(this),
+                MinerConfig.worker(this), MinerConfig.threads(this));
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+        else startService(i);
+    }
+
+    // -------------------------------------------------------------- settings
+
+    private void openSettings() {
+        settingsWallet.setText(MinerConfig.wallet(this));
+        settingsWorker.setText(MinerConfig.worker(this));
+        String threads = MinerConfig.threads(this);
+        settingsAutoThreads.setChecked(threads.isEmpty());
+        settingsThreads.setText(threads);
+        settingsThreads.setVisibility(threads.isEmpty() ? View.GONE : View.VISIBLE);
+        settingsAutostart.setChecked(MinerConfig.autostart(this));
+        selectPool(settingsPoolGroup, MinerConfig.pool(this));
+        settingsVersion.setText(getString(R.string.version_fmt, versionName()));
+        updateStatus.setText("");
+        wizardView.setVisibility(View.GONE);
+        dashboardView.setVisibility(View.GONE);
+        settingsView.setVisibility(View.VISIBLE);
+    }
+
+    private void saveSettings() {
+        String pool = settingsPool();
+        if (pool.isEmpty() || !pool.contains(":")) {
+            settingsCustomPool.setError("contoh: host:port");
+            return;
+        }
+        String worker = settingsWorker.getText().toString().trim();
+        if (worker.isEmpty()) worker = MinerConfig.defaultWorker();
+        String threads = resolveThreads(settingsAutoThreads, settingsThreads);
+        if (threads == null) return;
+        MinerConfig.save(this, pool, MinerConfig.wallet(this), worker, threads);
+        MinerConfig.setAutostart(this, settingsAutostart.isChecked());
+        boolean running = MinerService.isRunning();
+        Toast.makeText(this, running
+                ? "Tersimpan — restart mining untuk menerapkan"
+                : "Tersimpan", Toast.LENGTH_SHORT).show();
+        showDashboard();
+    }
+
+    private String settingsPool() {
+        int id = settingsPoolGroup.getCheckedRadioButtonId();
+        if (id == R.id.settingsPoolCustom) {
+            return settingsCustomPool.getText().toString().trim();
+        }
+        if (id == R.id.settingsPoolAsia) return MinerConfig.POOL_PRESETS[1][1];
+        if (id == R.id.settingsPoolNa) return MinerConfig.POOL_PRESETS[2][1];
+        if (id == R.id.settingsPoolOfficial) return MinerConfig.POOL_PRESETS[3][1];
+        return MinerConfig.POOL_PRESETS[0][1];
+    }
+
+    private void selectPool(RadioGroup group, String pool) {
+        int idEu = group == poolGroup ? R.id.poolEu : R.id.settingsPoolEu;
+        int idAsia = group == poolGroup ? R.id.poolAsia : R.id.settingsPoolAsia;
+        int idNa = group == poolGroup ? R.id.poolNa : R.id.settingsPoolNa;
+        int idOfficial = group == poolGroup ? R.id.poolOfficial : R.id.settingsPoolOfficial;
+        int idCustom = group == poolGroup ? R.id.poolCustom : R.id.settingsPoolCustom;
+        EditText custom = group == poolGroup ? customPoolInput : settingsCustomPool;
+
+        if (MinerConfig.POOL_PRESETS[1][1].equals(pool)) group.check(idAsia);
+        else if (MinerConfig.POOL_PRESETS[2][1].equals(pool)) group.check(idNa);
+        else if (MinerConfig.POOL_PRESETS[3][1].equals(pool)) group.check(idOfficial);
+        else if (MinerConfig.POOL_PRESETS[0][1].equals(pool)) group.check(idEu);
+        else {
+            custom.setText(pool);
+            group.check(idCustom);
+            custom.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private String resolveThreads(CheckBox auto, EditText input) {
+        if (auto.isChecked()) return "";
+        String text = input.getText().toString().trim();
+        int n;
+        try {
+            n = Integer.parseInt(text);
+        } catch (NumberFormatException e) {
+            n = -1;
+        }
+        if (n < 1 || n > 4096) {
+            input.setError("isi 1-4096");
+            return null;
+        }
+        return String.valueOf(n);
+    }
+
+    private String versionName() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return pi.versionName == null ? "—" : pi.versionName;
+        } catch (Exception e) {
+            return "—";
+        }
+    }
+
+    // ---------------------------------------------------------------- update
+
+    private void maybeCheckUpdate() {
+        long last = MinerConfig.lastUpdateCheck(this);
+        if (System.currentTimeMillis() - last < 6L * 60 * 60 * 1000) return;
+        checkUpdate(false);
+    }
+
+    private void checkUpdate(boolean manual) {
+        if (manual) updateStatus.setText("Memeriksa…");
+        UpdateChecker.check(this, update -> {
+            MinerConfig.setLastUpdateCheck(this, System.currentTimeMillis());
+            if (update == null) {
+                updateBanner.setVisibility(View.GONE);
+                if (manual) updateStatus.setText("Sudah versi terbaru.");
+                return;
+            }
+            updateUrl = update.url;
+            updateBanner.setVisibility(View.VISIBLE);
+            updateText.setText("Versi baru " + update.version + " tersedia");
+            if (manual) updateStatus.setText("Tersedia " + update.version);
+        });
     }
 }

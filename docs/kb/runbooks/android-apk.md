@@ -33,9 +33,21 @@ Hasil: `android/app/build/outputs/apk/debug/app-debug.apk` (~5,6 MB).
 ## Jalankan
 
 1. Install APK (`lim gradle attach-emulator <id>` atau `adb install`).
-2. Isi **Pool** (default `eu.rplant.xyz:7170`) dan **Wallet**, tap
-   **START MINING BLOZ**.
-3. Log tampil di layar yang sama; tap **STOP** untuk berhenti.
+2. Wizard 3 langkah: **Wallet** (tombol tempel dari clipboard) → **Pool & worker**
+   (preset rplant EU/Asia/NA atau pool.bloz.org; worker default dari nama
+   perangkat) → **Threads** (otomatis). Ringkasan menampilkan wallet, pool,
+   worker, dan threads sebelum mulai.
+3. Tap **Mulai mining**. Dashboard menampilkan HR besar, share/ditolak, uptime,
+   pool + worker, dan tombol Stop.
+4. Tab **Ringkasan** berisi event penting (login, dataset siap, share, error);
+   tab **Log mentah** berisi log penuh. Ikon gerigi membuka Pengaturan.
+5. Notifikasi persisten menampilkan `HR · share · uptime` dengan aksi **Stop**.
+6. Di Pengaturan: ganti pool/worker/threads, toggle **Mulai otomatis saat boot**
+   (default mati), dan **Cek update** (GitHub Releases; hanya rilis yang punya
+   aset `.apk` yang dianggap update).
+
+Konfigurasi disimpan di `SharedPreferences`, jadi buka app berikutnya langsung
+ke dashboard; tombol "Ganti wallet / jalankan ulang wizard" mengulang wizard.
 
 Field **Threads** (kosong = auto) memaksa jumlah thread lewat `-t N`. Ini yang
 menyelamatkan perangkat yang kuota cgroup-nya tidak terbaca dari dalam app:
@@ -73,11 +85,19 @@ Konfigurasi diteruskan ke biner sebagai flag:
 - **4 share ditemukan, 0 ditolak**; pool terus mengirim job (diff berganti
   200145 → 100072 saat tinggi naik).
 
+**2026-12-08 — UI baru (wizard + dashboard) di emulator as-south1:** wizard
+3 langkah terisi dari konfigurasi lama, `Mulai mining` → dashboard
+`MINING`, HR **3.078–3.188 H/s** (6 thread, `Dataset siap` 5,7 dtk), counter
+`3 share · 0 ditolak · 1 mnt`, tab Ringkasan/Log mentah berfungsi, Pengaturan
+menampilkan wallet/pool/worker/threads/auto-start, dan "Cek update" menjawab
+`Sudah versi terbaru.` (belum ada rilis ber-APK). Pool mencatat worker
+`apk-south2` dengan `last_share` baru.
+
 ## Batasan
 
 - Hasil tambang per ponsel kecil (~$0.04–0.08/hari) dan perangkat akan panas;
   throttling termal menurunkan HR setelah ~10 menit.
-- Belum ada auto-start saat boot dan belum ada penanganan Doze; untuk pemakaian
-  lama, matikan optimasi baterai untuk aplikasi ini.
+- Auto-start saat boot kini tersedia sebagai toggle (default mati). Doze tetap
+  berlaku; untuk pemakaian lama, matikan optimasi baterai untuk aplikasi ini.
 - Build arm64-v8a untuk ponsel sungguhan: `android/build-native.sh arm64-v8a 28 …`
   (ABI emulator saat ini x86_64).
