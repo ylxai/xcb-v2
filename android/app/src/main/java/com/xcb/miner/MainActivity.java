@@ -303,7 +303,12 @@ public class MainActivity extends Activity {
 
     /** Simpan bech32 dalam bentuk huruf kecil kanonik; legacy B… apa adanya. */
     private static String normalizeWallet(String w) {
-        return w.regionMatches(true, 0, "bz1", 0, 3) ? w.toLowerCase() : w;
+        // Legacy B… maksimal 35 karakter, jadi ambang 42 memisahkannya dari
+        // alamat Base58 yang kebetulan diawali "Bz1".
+        if (w.length() >= 42 && w.regionMatches(true, 0, "bz1", 0, 3)) {
+            return w.toLowerCase();
+        }
+        return w;
     }
 
     /**
