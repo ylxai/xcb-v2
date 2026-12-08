@@ -44,6 +44,8 @@ public class MainActivity extends Activity {
     private int step = STEP_WALLET;
     private boolean showLog = false;
     private String updateUrl;
+    private boolean checkingUpdate;
+    private boolean manualUpdateStatus;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable ticker = new Runnable() {
@@ -262,7 +264,7 @@ public class MainActivity extends Activity {
         }
         if (step == STEP_POOL) {
             String pool = wizardPool();
-            if (pool.isEmpty() || !pool.contains(":")) {
+            if (!validPool(pool)) {
                 customPoolInput.setError("contoh: host:port");
                 return;
             }
@@ -295,6 +297,38 @@ public class MainActivity extends Activity {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Aturan sama dengan splitHostPort() native, tetapi port wajib ditulis
+     * (preset dan hint app memakai host:port). Menolak "host:notaport",
+     * ":7170", "[]:7170", dan port di luar 1–65535.
+     */
+    private boolean validPool(String v) {
+        if (v.isEmpty()) return false;
+        if (v.startsWith("[")) {
+            int close = v.indexOf(']');
+            if (close <= 1) return false;
+            if (close + 1 >= v.length() || v.charAt(close + 1) != ':') return false;
+            return validPort(v.substring(close + 2));
+        }
+        int colon = v.indexOf(':');
+        if (colon <= 0 || colon != v.lastIndexOf(':')) return false;
+        return validPort(v.substring(colon + 1));
+    }
+
+    private boolean validPort(String s) {
+        if (s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        try {
+            int p = Integer.parseInt(s);
+            return p >= 1 && p <= 65535;
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     private String wizardPool() {
@@ -439,7 +473,7 @@ public class MainActivity extends Activity {
 
     private void saveSettings() {
         String pool = settingsPool();
-        if (pool.isEmpty() || !pool.contains(":")) {
+        if (!validPool(pool)) {
             settingsCustomPool.setError("contoh: host:port");
             return;
         }
@@ -537,26 +571,36 @@ public class MainActivity extends Activity {
     }
 
     private void checkUpdate(boolean manual) {
-        if (manual) updateStatus.setText("Memeriksa…");
+        if (manual) {
+            manualUpdateStatus = true;
+            updateStatus.setText("Memeriksa…");
+        }
+        // showDashboard() dan onResume() bisa sama-sama memanggil dalam satu
+        // pembukaan; jangan kirim dua request GitHub untuk satu jendela cek.
+        if (checkingUpdate) return;
+        checkingUpdate = true;
         UpdateChecker.check(this, (update, ok) -> {
+            checkingUpdate = false;
+            boolean report = manualUpdateStatus;
+            manualUpdateStatus = false;
             if (!ok) {
                 // Jaringan/HTTP gagal: jangan catat waktu, jangan klaim
                 // "versi terbaru", dan biarkan percobaan berikutnya jalan.
-                if (manual) updateStatus.setText("Gagal memeriksa update.");
+                if (report) updateStatus.setText("Gagal memeriksa update.");
                 return;
             }
             MinerConfig.setLastUpdateCheck(this, System.currentTimeMillis());
             if (update == null) {
                 MinerConfig.setUpdate(this, "", "");
                 updateBanner.setVisibility(View.GONE);
-                if (manual) updateStatus.setText("Sudah versi terbaru.");
+                if (report) updateStatus.setText("Sudah versi terbaru.");
                 return;
             }
             updateUrl = update.url;
             MinerConfig.setUpdate(this, update.version, update.url);
             updateBanner.setVisibility(View.VISIBLE);
             updateText.setText("Versi baru " + update.version + " tersedia");
-            if (manual) updateStatus.setText("Tersedia " + update.version);
+            if (report) updateStatus.setText("Tersedia " + update.version);
         });
     }
 }

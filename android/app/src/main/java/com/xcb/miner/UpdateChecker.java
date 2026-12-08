@@ -62,16 +62,21 @@ public final class UpdateChecker {
                     JSONArray releases = new JSONArray(sb.toString());
                     for (int i = 0; i < releases.length(); i++) {
                         JSONObject rel = releases.getJSONObject(i);
-                        if (rel.optBoolean("draft")) continue;
+                        // Draft dan prerelease (mis. rolling "latest") tidak
+                        // ditawarkan sebagai update stabil.
+                        if (rel.optBoolean("draft") || rel.optBoolean("prerelease")) continue;
                         String apkUrl = apkAsset(rel.optJSONArray("assets"));
                         if (apkUrl == null) continue;
                         String tag = rel.optString("tag_name", "");
                         String version = tag.startsWith("v") ? tag.substring(1) : tag;
-                        if (newer(version, current)) {
+                        if (!newer(version, current)) continue;
+                        // Daftar GitHub urut terbaru dulu, tetapi tetap pilih
+                        // versi tertinggi supaya satu rilis lama tidak menutupi
+                        // rilis stabil yang lebih baru di bawahnya.
+                        if (result == null || newer(version, result.version)) {
                             String page = rel.optString("html_url", apkUrl);
                             result = new Update(tag, page);
                         }
-                        break;
                     }
                     ok = true;
                 }

@@ -328,6 +328,9 @@ public class MinerService extends Service {
     }
 
     private void updateNotification() {
+        // Baris HR yang masih di buffer setelah Stop bisa memanggil ini lagi;
+        // jangan hidupkan notifikasi "mining" untuk sesi yang sudah berhenti.
+        if (!running.get()) return;
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         nm.notify(NOTIFICATION_ID, buildNotification(notificationText()));
     }
