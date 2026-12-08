@@ -280,23 +280,81 @@ public class MainActivity extends Activity {
         showDashboard();
     }
 
+    private static final String BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+    private static final String BASE58_ALPHABET =
+            "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
     /**
-     * bz1… (bech32) atau legacy Base58 P2PKH `B…` (getnewaddress "" legacy).
-     * Miner/pool menerima keduanya; jangan kunci pengguna legacy di wizard.
+     * bz1… (bech32, checksum BIP-173) atau legacy Base58Check `B…`
+     * (25 byte: version + 20 payload + 4 checksum SHA256d). Checksum menangkap
+     * alamat yang salah ketik sebelum tersimpan dan dipakai menambang.
      */
     private boolean validWallet(String w) {
-        if (w.startsWith("bz1")) return w.length() >= 42;
+        if (w.startsWith("bz1")) {
+            return w.length() >= 42 && w.equals(w.toLowerCase()) && bech32Valid(w);
+        }
         if (w.startsWith("B") && w.length() >= 26 && w.length() <= 35) {
-            for (int i = 1; i < w.length(); i++) {
-                char c = w.charAt(i);
-                boolean b58 = (c >= '1' && c <= '9') || (c >= 'A' && c <= 'H')
-                        || (c >= 'J' && c <= 'N') || (c >= 'P' && c <= 'Z')
-                        || (c >= 'a' && c <= 'k') || (c >= 'm' && c <= 'z');
-                if (!b58) return false;
-            }
-            return true;
+            return base58CheckValid(w);
         }
         return false;
+    }
+
+    private boolean bech32Valid(String addr) {
+        int pos = addr.lastIndexOf('1');
+        if (pos < 1 || pos + 7 > addr.length()) return false;
+        String hrp = addr.substring(0, pos);
+        int[] values = new int[hrp.length() * 2 + 1 + (addr.length() - pos - 1)];
+        int k = 0;
+        for (int i = 0; i < hrp.length(); i++) values[k++] = hrp.charAt(i) >> 5;
+        values[k++] = 0;
+        for (int i = 0; i < hrp.length(); i++) values[k++] = hrp.charAt(i) & 31;
+        for (int i = pos + 1; i < addr.length(); i++) {
+            int v = BECH32_CHARSET.indexOf(addr.charAt(i));
+            if (v < 0) return false;
+            values[k++] = v;
+        }
+        return polymod(values) == 1;  // bech32; bech32m = 0x2bc830a3
+    }
+
+    private static int polymod(int[] values) {
+        int[] gen = {0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3};
+        int chk = 1;
+        for (int v : values) {
+            int top = chk >>> 25;
+            chk = ((chk & 0x1ffffff) << 5) ^ v;
+            for (int i = 0; i < 5; i++) {
+                if (((top >>> i) & 1) != 0) chk ^= gen[i];
+            }
+        }
+        return chk;
+    }
+
+    private boolean base58CheckValid(String w) {
+        java.math.BigInteger n = java.math.BigInteger.ZERO;
+        for (int i = 0; i < w.length(); i++) {
+            int d = BASE58_ALPHABET.indexOf(w.charAt(i));
+            if (d < 0) return false;
+            n = n.multiply(java.math.BigInteger.valueOf(58))
+                    .add(java.math.BigInteger.valueOf(d));
+        }
+        // BigInteger membuang nol di depan; Base58 memakai '1' sebagai byte 0x00.
+        int zeros = 0;
+        while (zeros < w.length() && w.charAt(zeros) == '1') zeros++;
+        byte[] raw = n.toByteArray();
+        int off = (raw.length > 1 && raw[0] == 0) ? 1 : 0;
+        byte[] data = new byte[zeros + raw.length - off];
+        System.arraycopy(raw, off, data, zeros, raw.length - off);
+        if (data.length != 25) return false;
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] h2 = md.digest(md.digest(java.util.Arrays.copyOfRange(data, 0, 21)));
+            for (int i = 0; i < 4; i++) {
+                if (h2[i] != data[21 + i]) return false;
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /**
