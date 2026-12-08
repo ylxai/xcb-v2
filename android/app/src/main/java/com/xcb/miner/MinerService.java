@@ -256,13 +256,12 @@ public class MinerService extends Service {
     private File extractBinaries() throws IOException {
         File dir = new File(getFilesDir(), "miner");
         if (!dir.exists() && !dir.mkdirs()) throw new IOException("tidak bisa membuat " + dir);
-        copyAsset("bin/xcb", new File(dir, "xcb"));
-        copyAsset("lib/libsyscache.so", new File(dir, "libsyscache.so"));
-        if (!new File(dir, "xcb").setExecutable(true)) throw new IOException("chmod xcb gagal");
+        copyAsset("bin/xcb", new File(dir, "xcb"), true);
+        copyAsset("lib/libsyscache.so", new File(dir, "libsyscache.so"), false);
         return dir;
     }
 
-    private void copyAsset(String asset, File dst) throws IOException {
+    private void copyAsset(String asset, File dst, boolean executable) throws IOException {
         // Tulis ke file sementara lalu rename: menulis langsung ke `xcb` yang
         // masih dieksekusi proses lama (restart saat mining) gagal dengan
         // ETXTBSY, dan rename membuat penggantian tetap atomik. Nama tmp unik
@@ -275,6 +274,14 @@ public class MinerService extends Service {
             byte[] buf = new byte[65536];
             int n;
             while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+        // chmod SEBELUM rename: rename mempertahankan mode file tmp, jadi
+        // sesi lama yang rename belakangan tidak boleh menerbitkan xcb tanpa
+        // izin eksekusi untuk sesi baru.
+        if (executable && !tmp.setExecutable(true)) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            throw new IOException("chmod gagal: " + dst);
         }
         if (!tmp.renameTo(dst)) {
             //noinspection ResultOfMethodCallIgnored
