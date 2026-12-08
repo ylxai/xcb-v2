@@ -237,7 +237,7 @@ public class MinerService extends Service {
         try (BufferedReader br = new BufferedReader(new InputStreamReader(in))) {
             String line;
             while ((line = br.readLine()) != null) {
-                appendLog(line);
+                appendLog(line, mySession);
             }
         } catch (IOException e) {
             if (running.get()) appendLog("ERROR: output stream terputus: " + e);
@@ -265,8 +265,11 @@ public class MinerService extends Service {
     private void copyAsset(String asset, File dst) throws IOException {
         // Tulis ke file sementara lalu rename: menulis langsung ke `xcb` yang
         // masih dieksekusi proses lama (restart saat mining) gagal dengan
-        // ETXTBSY, dan rename membuat penggantian tetap atomik.
-        File tmp = new File(dst.getParentFile(), dst.getName() + ".tmp");
+        // ETXTBSY, dan rename membuat penggantian tetap atomik. Nama tmp unik
+        // per pemanggilan supaya dua start yang tumpang tindih tidak saling
+        // menimpa file yang sama.
+        File tmp = new File(dst.getParentFile(),
+                dst.getName() + "." + Long.toHexString(System.nanoTime()) + ".tmp");
         try (InputStream in = getAssets().open(asset);
              OutputStream out = new FileOutputStream(tmp)) {
             byte[] buf = new byte[65536];
@@ -281,6 +284,11 @@ public class MinerService extends Service {
     }
 
     private synchronized void appendLog(String line) {
+        appendLog(line, 0);
+    }
+
+    /** Baris dari pump sesi tertentu: notifikasi hanya untuk sesi yang aktif. */
+    private synchronized void appendLog(String line, int mySession) {
         try (FileOutputStream out = new FileOutputStream(new File(getFilesDir(), LOG_FILE), true)) {
             out.write((line + "\n").getBytes());
         } catch (IOException ignored) {
@@ -292,7 +300,9 @@ public class MinerService extends Service {
                 lastFound = Integer.parseInt(m.group(2));
             } catch (NumberFormatException ignored) {
             }
-            updateNotification();
+            // Output sesi lama (buffer setelah restart) tidak boleh menimpa
+            // statistik notifikasi sesi baru.
+            if (mySession == 0 || session.get() == mySession) updateNotification();
         }
     }
 
