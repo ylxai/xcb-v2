@@ -274,7 +274,7 @@ public class MainActivity extends Activity {
         }
         String threads = resolveThreads(autoThreads, threadsInput);
         if (threads == null) return;
-        MinerConfig.save(this, wizardPool(), walletInput.getText().toString().trim(),
+        MinerConfig.save(this, wizardPool(), normalizeWallet(walletInput.getText().toString().trim()),
                 resolvedWorker(), threads);
         startMining();
         showDashboard();
@@ -290,13 +290,20 @@ public class MainActivity extends Activity {
      * alamat yang salah ketik sebelum tersimpan dan dipakai menambang.
      */
     private boolean validWallet(String w) {
-        if (w.startsWith("bz1")) {
-            return w.length() >= 42 && w.equals(w.toLowerCase()) && bech32Valid(w);
+        // bech32 case-insensitive (BIP-173): BZ1… sama sahnya dengan bz1…;
+        // campuran huruf besar/kecil ditolak di bech32Valid.
+        if (w.length() >= 3 && w.regionMatches(true, 0, "bz1", 0, 3)) {
+            return w.length() >= 42 && bech32Valid(w);
         }
         if (w.startsWith("B") && w.length() >= 26 && w.length() <= 35) {
             return base58CheckValid(w);
         }
         return false;
+    }
+
+    /** Simpan bech32 dalam bentuk huruf kecil kanonik; legacy B… apa adanya. */
+    private static String normalizeWallet(String w) {
+        return w.regionMatches(true, 0, "bz1", 0, 3) ? w.toLowerCase() : w;
     }
 
     /**
