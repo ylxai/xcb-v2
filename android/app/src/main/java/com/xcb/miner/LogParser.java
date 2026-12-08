@@ -78,7 +78,8 @@ public final class LogParser {
             int i = line.indexOf("[share]");
             return "Share ditemukan " + line.substring(i + 7).trim();
         }
-        if (line.contains("ERROR") || line.contains("gagal") || line.contains("ditolak")) return line;
+        if (line.contains("ERROR") || line.contains("gagal") || line.contains("login ditolak")
+                || line.contains("Share rejected")) return line;
         if (line.contains("== proses miner berakhir ==")) return "Proses miner berakhir";
         if (line.contains("== service dihentikan ==")) return "Service dihentikan";
         return null;

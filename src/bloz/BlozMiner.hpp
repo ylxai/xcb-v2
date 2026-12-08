@@ -54,6 +54,9 @@ public:
     // Statistik kumulatif sejak start.
     uint64_t hashes() const { return m_hashes.load(std::memory_order_relaxed); }
     uint64_t found() const { return m_found.load(std::memory_order_relaxed); }
+    // Diterima/ditolak pool; 0 selama pool belum terhubung.
+    uint64_t accepted() const;
+    uint64_t rejected() const;
 
 private:
     struct Impl;

@@ -135,7 +135,9 @@ int run(const ::MinerConfig& cfg, std::atomic<bool>& running) {
         lastHashes = h;
         lastTick = now;
         lg::info("sysd", "HR " + std::to_string(static_cast<long long>(rate)) + " H/s | found " +
-                            std::to_string(miner.found()));
+                            std::to_string(miner.found()) + " | OK " +
+                            std::to_string(miner.accepted()) + " | ditolak " +
+                            std::to_string(miner.rejected()));
     }
 
     lg::info("sysd", "berhenti…");

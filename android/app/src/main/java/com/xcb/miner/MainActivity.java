@@ -347,11 +347,15 @@ public class MainActivity extends Activity {
         workerValue.setText(MinerConfig.worker(this));
 
         if (showLog) {
+            // Ikuti log hanya kalau pengguna sedang di dasar; kalau sedang
+            // membaca riwayat di atas, jangan lompat ke bawah tiap detik.
+            boolean follow = !logScroll.canScrollVertically(1);
             logText.setText(log.isEmpty() ? "Belum ada log." : log);
-            scrollToBottom(logScroll);
+            if (follow) scrollToBottom(logScroll);
         } else {
+            boolean follow = !summaryScroll.canScrollVertically(1);
             summaryList.setText(summaryText(log));
-            scrollToBottom(summaryScroll);
+            if (follow) scrollToBottom(summaryScroll);
         }
     }
 
@@ -498,7 +502,13 @@ public class MainActivity extends Activity {
 
     private void checkUpdate(boolean manual) {
         if (manual) updateStatus.setText("Memeriksa…");
-        UpdateChecker.check(this, update -> {
+        UpdateChecker.check(this, (update, ok) -> {
+            if (!ok) {
+                // Jaringan/HTTP gagal: jangan catat waktu, jangan klaim
+                // "versi terbaru", dan biarkan percobaan berikutnya jalan.
+                if (manual) updateStatus.setText("Gagal memeriksa update.");
+                return;
+            }
             MinerConfig.setLastUpdateCheck(this, System.currentTimeMillis());
             if (update == null) {
                 updateBanner.setVisibility(View.GONE);

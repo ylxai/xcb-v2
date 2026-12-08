@@ -19,7 +19,8 @@ import java.net.URL;
  */
 public final class UpdateChecker {
     public interface Callback {
-        void onResult(Update update);
+        /** ok=false: pemeriksaan gagal (jaringan/HTTP), bukan "tidak ada update". */
+        void onResult(Update update, boolean ok);
     }
 
     public static final class Update {
@@ -43,6 +44,7 @@ public final class UpdateChecker {
         final Handler main = new Handler(Looper.getMainLooper());
         new Thread(() -> {
             Update result = null;
+            boolean ok = false;
             try {
                 String current = versionName(app);
                 HttpURLConnection c = (HttpURLConnection) new URL(API).openConnection();
@@ -71,12 +73,14 @@ public final class UpdateChecker {
                         }
                         break;
                     }
+                    ok = true;
                 }
                 c.disconnect();
             } catch (Exception ignored) {
             }
             final Update res = result;
-            main.post(() -> callback.onResult(res));
+            final boolean success = ok;
+            main.post(() -> callback.onResult(res, success));
         }, "update-check").start();
     }
 

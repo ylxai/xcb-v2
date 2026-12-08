@@ -19,6 +19,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -44,6 +45,9 @@ public class MinerService extends Service {
 
     // Static supaya Activity bisa membaca status sebenarnya setelah re-create.
     private static final AtomicBoolean running = new AtomicBoolean(false);
+    // Nomor sesi: proses lama yang selesai setelah restart tidak boleh
+    // mematikan service atau menimpa status sesi baru.
+    private static final AtomicInteger session = new AtomicInteger(0);
     private static volatile long startedAt = 0;
     private static volatile int lastHr = -1;
     private static volatile int lastFound = 0;
@@ -116,7 +120,14 @@ public class MinerService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        if (running.get()) return START_STICKY;
+        boolean hasConfig = intent != null
+                && intent.getStringExtra(EXTRA_POOL) != null
+                && intent.getStringExtra(EXTRA_WALLET) != null;
+        if (running.get() && !hasConfig) return START_STICKY;
+        // Wizard/pengaturan dijalankan ulang saat mining aktif: hentikan proses
+        // lama lalu mulai sesi baru dengan konfigurasi yang baru. Tanpa ini
+        // wallet/pool baru tersimpan tapi proses lama tetap menambang.
+        if (running.get()) stopMining();
 
         final String pool;
         final String wallet;
@@ -164,11 +175,13 @@ public class MinerService extends Service {
 
         running.set(true);
         final String thr = threads;
-        new Thread(() -> runMiner(pool, wallet, worker, algo, thr), "xcb-miner").start();
+        final int mySession = session.incrementAndGet();
+        new Thread(() -> runMiner(pool, wallet, worker, algo, thr, mySession), "xcb-miner").start();
         return START_STICKY;
     }
 
-    private void runMiner(String pool, String wallet, String worker, String algo, String threads) {
+    private void runMiner(String pool, String wallet, String worker, String algo, String threads,
+                          int mySession) {
         try {
             // Batasi pertumbuhan log: mulai dari kosong tiap sesi, jangan menumpuk
             // selamanya di penyimpanan aplikasi.
@@ -204,21 +217,23 @@ public class MinerService extends Service {
             appendLog("$ " + String.join(" ", pb.command()));
             Process p;
             synchronized (procLock) {
-                if (!running.get()) {
+                if (session.get() != mySession) {
                     appendLog("== start dibatalkan sebelum proses dibuat ==");
                     return;
                 }
                 p = pb.start();
                 process = p;
             }
-            pumpOutput(p.getInputStream());
+            pumpOutput(p.getInputStream(), mySession);
         } catch (Exception e) {
-            appendLog("ERROR: " + e);
-            stopSelf();
+            if (session.get() == mySession) {
+                appendLog("ERROR: " + e);
+                stopSelf();
+            }
         }
     }
 
-    private void pumpOutput(InputStream in) throws IOException {
+    private void pumpOutput(InputStream in, int mySession) throws IOException {
         try (BufferedReader br = new BufferedReader(new InputStreamReader(in))) {
             String line;
             while ((line = br.readLine()) != null) {
@@ -227,6 +242,9 @@ public class MinerService extends Service {
         } catch (IOException e) {
             if (running.get()) appendLog("ERROR: output stream terputus: " + e);
         }
+        // Sesi sudah diganti (restart dengan konfigurasi baru) atau dihentikan
+        // eksplisit: jangan tutup service yang sekarang menambang.
+        if (session.get() != mySession) return;
         appendLog("== proses miner berakhir ==");
         running.set(false);
         startedAt = 0;
@@ -245,11 +263,20 @@ public class MinerService extends Service {
     }
 
     private void copyAsset(String asset, File dst) throws IOException {
+        // Tulis ke file sementara lalu rename: menulis langsung ke `xcb` yang
+        // masih dieksekusi proses lama (restart saat mining) gagal dengan
+        // ETXTBSY, dan rename membuat penggantian tetap atomik.
+        File tmp = new File(dst.getParentFile(), dst.getName() + ".tmp");
         try (InputStream in = getAssets().open(asset);
-             OutputStream out = new FileOutputStream(dst)) {
+             OutputStream out = new FileOutputStream(tmp)) {
             byte[] buf = new byte[65536];
             int n;
             while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+        if (!tmp.renameTo(dst)) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            throw new IOException("rename gagal: " + dst);
         }
     }
 
@@ -270,6 +297,9 @@ public class MinerService extends Service {
     }
 
     private void stopMining() {
+        // Naikkan sesi lebih dulu supaya thread pump proses lama tidak
+        // menjalankan pembersihan milik sesi baru.
+        session.incrementAndGet();
         running.set(false);
         startedAt = 0;
         Process p;

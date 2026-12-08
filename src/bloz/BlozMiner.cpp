@@ -537,6 +537,14 @@ void Miner::stop() {
     }
 }
 
+uint64_t Miner::accepted() const {
+    return m_impl && m_impl->pool ? m_impl->pool->acceptedCount() : 0;
+}
+
+uint64_t Miner::rejected() const {
+    return m_impl && m_impl->pool ? m_impl->pool->rejectedCount() : 0;
+}
+
 std::string Miner::finalSummary() const {
     if (!m_impl) return "";
     const uint64_t h = m_impl->hashes.load(std::memory_order_relaxed);
