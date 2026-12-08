@@ -299,21 +299,53 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    /**
+     * Aturan yang sama dengan validator bootstrap.sh: BIP-173/350 per versi
+     * witness (v0 = bech32 const 1, v1+ = bech32m 0x2bc830a3) + struktur
+     * program witness (v0 20/32 byte, v1 32 byte, versi lain 2–40 byte).
+     */
     private boolean bech32Valid(String addr) {
-        int pos = addr.lastIndexOf('1');
-        if (pos < 1 || pos + 7 > addr.length()) return false;
-        String hrp = addr.substring(0, pos);
-        int[] values = new int[hrp.length() * 2 + 1 + (addr.length() - pos - 1)];
+        if (!addr.equals(addr.toLowerCase()) && !addr.equals(addr.toUpperCase())) {
+            return false;
+        }
+        String s = addr.toLowerCase();
+        int pos = s.lastIndexOf('1');
+        if (pos < 1 || pos + 7 > s.length()) return false;
+        String hrp = s.substring(0, pos);
+        int dataLen = s.length() - pos - 1;
+        if (dataLen < 6) return false;
+        int[] data = new int[dataLen];
+        for (int i = 0; i < dataLen; i++) {
+            int v = BECH32_CHARSET.indexOf(s.charAt(pos + 1 + i));
+            if (v < 0) return false;
+            data[i] = v;
+        }
+        int witnessVersion = data[0];
+        if (witnessVersion > 16) return false;
+        int constant = witnessVersion == 0 ? 1 : 0x2bc830a3;
+        int[] values = new int[hrp.length() * 2 + 1 + dataLen];
         int k = 0;
         for (int i = 0; i < hrp.length(); i++) values[k++] = hrp.charAt(i) >> 5;
         values[k++] = 0;
         for (int i = 0; i < hrp.length(); i++) values[k++] = hrp.charAt(i) & 31;
-        for (int i = pos + 1; i < addr.length(); i++) {
-            int v = BECH32_CHARSET.indexOf(addr.charAt(i));
-            if (v < 0) return false;
-            values[k++] = v;
+        for (int v : data) values[k++] = v;
+        if (polymod(values) != constant) return false;
+        // Program witness: data[1..dataLen-7]; 6 grup terakhir checksum.
+        int acc = 0;
+        int bits = 0;
+        int progLen = 0;
+        for (int i = 1; i < dataLen - 6; i++) {
+            acc = (acc << 5) | data[i];
+            bits += 5;
+            while (bits >= 8) {
+                bits -= 8;
+                progLen++;
+            }
         }
-        return polymod(values) == 1;  // bech32; bech32m = 0x2bc830a3
+        if (bits >= 5 || ((acc << (8 - bits)) & 0xFF) != 0) return false;
+        if (witnessVersion == 0) return progLen == 20 || progLen == 32;
+        if (witnessVersion == 1) return progLen == 32;
+        return progLen >= 2 && progLen <= 40;
     }
 
     private static int polymod(int[] values) {
