@@ -146,12 +146,15 @@ jobs:
           out=$("$apksigner" verify --print-certs "$apk")
           echo "$out" | head -n 4
           # apksigner mencetak hex tanpa titik dua; samakan bentuknya dulu.
+          # Baris sertifikat bisa berbentuk "Signer #1 certificate SHA-256
+          # digest:" atau "V2 Signer: certificate SHA-256 digest:" tergantung
+          # versi build-tools, jadi cocokkan bagian akhirnya saja.
           want=$(printf '%s' "$XCB_CERT_SHA256" | tr -d ':' | tr 'A-F' 'a-f')
           got=$(printf '%s\n' "$out" \
-            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' \
-            | tr -d ':' | tr 'A-F' 'a-f')
+            | sed -n 's/.*certificate SHA-256 digest: //p' \
+            | tr -d ':' | tr 'A-F' 'a-f' | head -n 1)
           if [ "$got" != "$want" ]; then
-            echo "::error::Sertifikat APK bukan kunci rilis (${want})."
+            echo "::error::Sertifikat APK bukan kunci rilis (want=${want} got=${got})."
             exit 1
           fi
 
