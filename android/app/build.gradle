@@ -87,6 +87,14 @@ def nativeTasks = abis.collect { abiName ->
         inputs.property('xcbApiLevel', apiLevel)
         inputs.file("${repoRoot}/android/build-native.sh")
         outputs.dir(outDir)
+        // Build sebelumnya mungkin meninggalkan ABI yang tidak lagi dipilih;
+        // assets/ ikut dipaketkan apa adanya, jadi bersihkan dulu supaya APK
+        // tidak membawa biner ABI usang.
+        doFirst {
+            assetsRoot.listFiles()?.each { f ->
+                if (f.isDirectory() && !abis.contains(f.name)) f.deleteDir()
+            }
+        }
     }
 }
 

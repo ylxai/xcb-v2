@@ -70,12 +70,16 @@ Alur rilis:
   Update checker di app **melewati prerelease**, jadi build main tidak pernah
   ditawarkan sebagai update stabil.
 - **Pull request** yang menyentuh `android/`, `src/`, `external/`, atau
-  workflow ini → build validasi saja (tanpa rilis).
+  workflow ini → build validasi saja (tanpa rilis). PR tidak pernah menerima
+  keystore: langkah signing hanya jalan pada push/tag, dan build yang akan
+  menerbitkan APK **gagal** kalau secret keystore kosong. Tanda tangan
+  diverifikasi terhadap fingerprint sertifikat rilis yang dipin di workflow.
 
-`versionCode` = `GITHUB_RUN_NUMBER` (monoton), `versionName` = tag tanpa `v`
-atau `1.1.<run>` untuk build main. Build native di-cache lewat
-`actions/cache` (`build-android/`), jadi build berikutnya hanya mengulang
-CMake incremental.
+`versionCode` = `GITHUB_RUN_NUMBER` dengan lantai 2 (default build lokal),
+`versionName` = tag tanpa `v`, atau `0.0.<run>` untuk build main supaya
+rilis stabil `v1.x` selalu terlihat lebih baru oleh update checker. Build
+native di-cache lewat `actions/cache` (`build-android/`), jadi build
+berikutnya hanya mengulang CMake incremental.
 
 Keystore rilis disimpan **di luar repo** (mis.
 `~/.android-keys/xcb-release.jks`, 0600) bersama `xcb-release.properties`;

@@ -64,15 +64,27 @@ jobs:
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             name="${GITHUB_REF_NAME#v}"
           else
-            # Build main bukan rilis stabil; versi tetap naik agar versionCode
-            # (run number) monoton untuk update di perangkat.
-            name="1.1.${GITHUB_RUN_NUMBER}"
+            # Build main bukan rilis stabil. Awalan 0.0 sengaja: UpdateChecker
+            # membandingkan numerik, jadi rilis stabil v1.x selalu terlihat
+            # lebih baru daripada build rolling (1.1.<run> bisa menutupi v1.1.x).
+            name="0.0.${GITHUB_RUN_NUMBER}"
           fi
+          case "${name}" in
+            ''|*[!0-9A-Za-z._-]*)
+              echo "::error::Nama versi tidak valid: ${name}"; exit 1 ;;
+          esac
+          # versionCode 2 = default build lokal; jangan pernah di bawahnya agar
+          # APK rilis pertama tidak terbaca sebagai downgrade.
+          code="${GITHUB_RUN_NUMBER}"
+          [ "${code}" -ge 2 ] || code=2
           echo "name=${name}" >> "$GITHUB_OUTPUT"
-          echo "code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "code=${code}" >> "$GITHUB_OUTPUT"
 
       - name: Siapkan keystore rilis
         id: ks
+        # PR tidak pernah menerima keystore: kode PR same-repo bisa mengubah
+        # Gradle, dan build PR memang tidak menerbitkan apa pun.
+        if: github.event_name != 'pull_request'
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
@@ -83,22 +95,32 @@ jobs:
             echo "XCB_KEYSTORE_FILE=${RUNNER_TEMP}/release.jks" >> "$GITHUB_ENV"
             echo "have=true" >> "$GITHUB_OUTPUT"
           else
+            # Hanya build yang akan menerbitkan APK wajib bertanda tangan.
+            if [ "${GITHUB_REF_TYPE}" = "tag" ] \
+               || { [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; }; then
+              echo "::error::Secret keystore kosong — build ini menerbitkan APK, penandatanganan wajib."
+              exit 1
+            fi
             echo "have=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Secret keystore kosong — APK tidak ditandatangani (hanya untuk PR)."
+            echo "::warning::Secret keystore kosong — APK tidak ditandatangani."
           fi
 
       - name: Build APK universal (arm64-v8a + x86_64)
         env:
-          XCB_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          XCB_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          XCB_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_NAME: ${{ steps.ver.outputs.name }}
+          VERSION_CODE: ${{ steps.ver.outputs.code }}
+          # Nilai dari tag/step masuk lewat env, bukan interpolasi langsung ke
+          # script, supaya nama tag tidak pernah dieksekusi shell.
+          XCB_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          XCB_KEY_ALIAS: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEY_ALIAS || '' }}
+          XCB_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEY_PASSWORD || '' }}
         run: |
           set -euo pipefail
           cd android
           ./gradlew --no-daemon :app:assembleRelease \
             -PxcbAbis=arm64-v8a,x86_64 \
-            -PxcbVersionName="${{ steps.ver.outputs.name }}" \
-            -PxcbVersionCode="${{ steps.ver.outputs.code }}"
+            -PxcbVersionName="$VERSION_NAME" \
+            -PxcbVersionCode="$VERSION_CODE"
 
       - name: Verifikasi isi APK (dua ABI)
         run: |
@@ -112,10 +134,26 @@ jobs:
 
       - name: Verifikasi tanda tangan rilis
         if: steps.ks.outputs.have == 'true'
+        env:
+          # Fingerprint sertifikat kunci rilis (SHA-256). APK yang ditandatangani
+          # kunci lain tetap lolos `apksigner verify`, jadi hasilnya harus cocok
+          # dengan nilai yang dipin di sini.
+          XCB_CERT_SHA256: '50:F1:3C:D5:69:65:3A:00:AE:6F:B1:19:0E:D4:12:2D:F8:FC:72:86:75:C2:C8:8B:B2:9B:4A:A2:64:4A:FE:F3'
         run: |
           set -euo pipefail
+          apk=$(ls android/app/build/outputs/apk/release/*.apk | head -n 1)
           apksigner=$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)
-          "$apksigner" verify --print-certs android/app/build/outputs/apk/release/*.apk | head -n 4
+          out=$("$apksigner" verify --print-certs "$apk")
+          echo "$out" | head -n 4
+          # apksigner mencetak hex tanpa titik dua; samakan bentuknya dulu.
+          want=$(printf '%s' "$XCB_CERT_SHA256" | tr -d ':' | tr 'A-F' 'a-f')
+          got=$(printf '%s\n' "$out" \
+            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' \
+            | tr -d ':' | tr 'A-F' 'a-f')
+          if [ "$got" != "$want" ]; then
+            echo "::error::Sertifikat APK bukan kunci rilis (${want})."
+            exit 1
+          fi
 
       - name: Siapkan aset rilis
         env:
@@ -133,6 +171,13 @@ jobs:
           ( cd dist && sha256sum "${asset}" > "${asset}.sha256" )
           cat "dist/${asset}.sha256"
 
+      - name: Verifikasi checksum aset
+        run: |
+          set -euo pipefail
+          # Dihitung ulang tepat sebelum unggah supaya checksum tidak pernah
+          # merujuk APK dari build lain.
+          ( cd dist && sha256sum -c ./*.sha256 )
+
       - name: Upload artefak
         uses: actions/upload-artifact@v7
         with:
@@ -140,7 +185,7 @@ jobs:
           path: dist/*
 
       - name: Terbitkan / perbarui release stabil (tag v*)
-        if: github.ref_type == 'tag'
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -160,6 +205,10 @@ jobs:
           set -euo pipefail
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest dist/* --clobber
+            # Aset diganti tiap build; tag `latest` ikut digeser agar menunjuk
+            # commit yang sama dengan isi APK.
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/latest" \
+              -f sha="$GITHUB_SHA" -F force=true >/dev/null
           else
             gh release create latest dist/* \
               --prerelease --target "$GITHUB_SHA" \

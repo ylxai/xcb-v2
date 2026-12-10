@@ -76,7 +76,7 @@ if [ ! -f "$PREFIX/lib/libssl.a" ] || [ ! -f "$PREFIX/lib/libcrypto.a" ]; then
     mkdir -p "$WORK"
     cd "$WORK"
     if [ ! -f openssl.tar.gz ]; then
-        curl -fsSL -o openssl.tar.gz "$OSSL_URL"
+        curl -fsSL --retry 3 --retry-delay 2 -o openssl.tar.gz "$OSSL_URL"
     fi
     rm -rf "openssl-$OSSL_VER"
     tar xf openssl.tar.gz
