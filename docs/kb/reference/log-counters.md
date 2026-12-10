@@ -1,6 +1,6 @@
 # Counter log
 
-> Status: current · Diperbarui: 2026-12-01 · Basis: `main` `00ae3f0`
+> Status: current · Diperbarui: 2026-12-08 · Basis: PR #58 (`feat/android-ui`)
 
 Angka di log adalah sinyal lokal. Kredit pool hanya bisa dibuktikan di sisi
 pool. Jangan menyamakan keduanya.
@@ -41,16 +41,23 @@ job id berubah lebih cepat dari submit, bukan bukti miner rusak.
 
 ## bloz / zcd
 
-Baris periodik backend:
+Baris periodik backend (BLOZ, sejak PR #58):
 
 ```
-hash <n> | found <n>
+HR <n> H/s | found <n> | OK <n> | ditolak <n>
 ```
 
-Tidak ada segmen `A/R` di baris ini. Share yang ditemukan tetapi job-nya
-sudah berganti dibuang **sebelum** submit, sehingga `found` bisa lebih besar
-dari jumlah submit. Penolakan pool tercatat terpisah di journal
-(`stale share`, `submit gagal`).
+| Counter | Arti |
+|---|---|
+| `found` | share ditemukan secara lokal |
+| `OK` | share diterima pool |
+| `ditolak` | share ditolak pool (sejak start) |
+
+`found` bisa lebih besar dari `OK + ditolak` karena share untuk job yang
+sudah berganti dibuang **sebelum** submit. Ringkasan akhir
+(`hash … | found … | submit … | pool OK … ditolak …`) memakai counter yang
+sama. ZCD masih memakai baris lama `HR <n> H/s | found <n>`; segmen
+`OK`/`ditolak` periodik baru ada di BLOZ.
 
 ## Cara membaca hashrate
 
