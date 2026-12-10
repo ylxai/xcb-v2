@@ -78,6 +78,8 @@ Keystore rilis disimpan **di luar repo** (mis.
 password tidak boleh dicetak ke chat/log. Untuk memutar keystore, buat yang
 baru lalu set ulang keempat secret — APK lama tidak bisa di-update oleh APK
 ber-keystore baru (Android menolak tanda tangan berbeda; uninstall dulu).
+APK **debug** juga memakai kunci debug, jadi memasang APK release di atas
+instalasi debug perlu uninstall lebih dulu.
 
 
 ## Jalankan
