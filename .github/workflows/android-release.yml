@@ -148,13 +148,20 @@ jobs:
           # apksigner mencetak hex tanpa titik dua; samakan bentuknya dulu.
           # Baris sertifikat bisa berbentuk "Signer #1 certificate SHA-256
           # digest:" atau "V2 Signer: certificate SHA-256 digest:" tergantung
-          # versi build-tools, jadi cocokkan bagian akhirnya saja.
+          # versi build-tools, jadi cocokkan bagian akhirnya saja. Semua baris
+          # digest harus sama dengan kunci rilis: kalau ada signer lain di APK
+          # (mis. rantai rotasi), verifikasi gagal, bukan hanya memeriksa
+          # baris pertama.
           want=$(printf '%s' "$XCB_CERT_SHA256" | tr -d ':' | tr 'A-F' 'a-f')
           got=$(printf '%s\n' "$out" \
             | sed -n 's/.*certificate SHA-256 digest: //p' \
-            | tr -d ':' | tr 'A-F' 'a-f' | head -n 1)
-          if [ "$got" != "$want" ]; then
-            echo "::error::Sertifikat APK bukan kunci rilis (want=${want} got=${got})."
+            | tr -d ':' | tr 'A-F' 'a-f')
+          if [ -z "$got" ]; then
+            echo "::error::Tidak ada baris digest SHA-256 di output apksigner."
+            exit 1
+          fi
+          if printf '%s\n' "$got" | grep -vqx "$want"; then
+            echo "::error::Sertifikat APK bukan kunci rilis (want=${want} got=$(printf '%s' "$got" | tr '\n' ' '))."
             exit 1
           fi
 
