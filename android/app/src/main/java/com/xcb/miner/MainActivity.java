@@ -290,12 +290,13 @@ public class MainActivity extends Activity {
      * alamat yang salah ketik sebelum tersimpan dan dipakai menambang.
      */
     private boolean validWallet(String w) {
-        // bech32 case-insensitive (BIP-173): BZ1… sama sahnya dengan bz1…;
-        // campuran huruf besar/kecil ditolak di bech32Valid.
-        if (w.length() >= 3 && w.regionMatches(true, 0, "bz1", 0, 3)) {
-            return w.length() >= 42 && bech32Valid(w);
+        // bech32 BLOZ selalu >= 42 karakter, legacy Base58 26–35 karakter.
+        // Ambang panjang memisahkan keduanya, jadi alamat legacy yang kebetulan
+        // diawali "Bz1" tetap sampai ke validator Base58.
+        if (w.length() >= 42) {
+            return w.regionMatches(true, 0, "bz1", 0, 3) && bech32Valid(w);
         }
-        if (w.startsWith("B") && w.length() >= 26 && w.length() <= 35) {
+        if (w.length() >= 26 && w.length() <= 35 && w.startsWith("B")) {
             return base58CheckValid(w);
         }
         return false;
