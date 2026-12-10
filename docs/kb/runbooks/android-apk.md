@@ -19,9 +19,13 @@ lim gradle build . --project-path android           # atau ./android/gradlew
 `build-native.sh <abi> <api> <assets-out>`:
 
 1. Build **OpenSSL statis** dengan toolchain NDK
-   (`Configure android-<target> -D__ANDROID_API__=<api> no-shared`) — OpenSSL
+   (`Configure android-<target> -D__ANDROID_API__=<api> no-shared no-tests
+   no-ui-console no-zstd no-jitter`) — OpenSSL
    wajib karena kode pool TLS (`ConnPool`/`BlozPool`/`ZcdPool`) dan
    `openssl/sha.h` (`ConnMiner`) menautkannya; tidak ada build tanpa OpenSSL.
+   `no-zstd`/`no-jitter` wajib: OpenSSL 3.5 mengaktifkan keduanya secara
+   default dan menambahkan `-lzstd`/`-l:libjitterentropy.a` ke link statis,
+   yang tidak ada di sysroot NDK.
 2. Build tree xcb-v2 dengan `android.toolchain.cmake`,
    `-DBUILD_TESTING=OFF -DNO_LTO=ON -DOPENSSL_ROOT_DIR=<prefix>`. Flag
    `CMAKE_FIND_ROOT_PATH_MODE_*=BOTH` diperlukan supaya `find_package(OpenSSL)`

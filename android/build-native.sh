@@ -83,10 +83,13 @@ if [ ! -f "$PREFIX/lib/libssl.a" ] || [ ! -f "$PREFIX/lib/libcrypto.a" ]; then
     cd "openssl-$OSSL_VER"
     # Resep resmi OpenSSL untuk Android (NOTES-ANDROID.md): clang dari NDK
     # lewat PATH, target + API level lewat Configure.
+    # no-zstd/no-jitter: OpenSSL 3.5 mengaktifkan keduanya secara default dan
+    # menambahkan -lzstd + -l:libjitterentropy.a ke link statis, padahal sysroot
+    # NDK tidak menyediakannya (build GitHub Actions gagal di link arm64).
     PATH="$TOOLCHAIN/bin:$PATH" ANDROID_NDK_ROOT="$NDK" \
         ./Configure "$OSSL_TARGET" -D__ANDROID_API__="$API" \
             --prefix="$PREFIX" --openssldir="$PREFIX/ssl" \
-            no-shared no-tests no-ui-console
+            no-shared no-tests no-ui-console no-zstd no-jitter
     PATH="$TOOLCHAIN/bin:$PATH" make -j"$JOBS" build_libs
     PATH="$TOOLCHAIN/bin:$PATH" make install_sw
     echo "== OpenSSL terpasang di $PREFIX"
