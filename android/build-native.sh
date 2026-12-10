@@ -107,7 +107,7 @@ fi
 # Pkg-config dibatasi ke prefix hasil build silang: tanpa ini FindOpenSSL
 # membaca openssl.pc host (runner punya OpenSSL lain) dan menambahkan
 # dependensi yang tidak ada di sysroot NDK, mis. -lzstd/-ljitterentropy.
-PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" PKG_CONFIG_PATH= \
+PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" PKG_CONFIG_PATH='' \
 "$CMAKE" -S "$ROOT" -B "$BUILD" $GEN_ARGS \
     -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI="$ABI" \

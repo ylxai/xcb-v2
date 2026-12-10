@@ -62,6 +62,13 @@ android {
             if (haveSigning) signingConfig signingConfigs.release
         }
     }
+
+    lint {
+        // APK ini di-sideload (Play Store melarang penambang crypto), dan
+        // targetSdk 28 disengaja agar JIT RandomX tetap hidup. Lint Play
+        // tidak relevan di sini; check fatal lain tetap menggagalkan build.
+        disable 'ExpiredTargetSdkVersion'
+    }
 }
 
 // Build biner native (OpenSSL statis + xcb + libsyscache.so) memakai toolchain
