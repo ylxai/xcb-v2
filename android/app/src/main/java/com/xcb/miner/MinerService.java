@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
@@ -262,12 +263,28 @@ public class MinerService extends Service {
         });
     }
 
-    /** Ekstrak bin/xcb + lib/libsyscache.so dari assets ke filesDir/miner. */
+    /**
+     * ABI yang binernya ada di assets. APK rilis membawa arm64-v8a dan
+     * x86_64; perangkat lain ditolak dengan pesan yang jelas.
+     */
+    private static String assetAbi() {
+        for (String abi : Build.SUPPORTED_ABIS) {
+            if ("arm64-v8a".equals(abi) || "x86_64".equals(abi)) return abi;
+        }
+        return null;
+    }
+
+    /** Ekstrak <abi>/bin/xcb + <abi>/lib/libsyscache.so dari assets ke filesDir/miner. */
     private File extractBinaries() throws IOException {
+        String abi = assetAbi();
+        if (abi == null) {
+            throw new IOException("ABI perangkat tidak didukung: "
+                    + Arrays.toString(Build.SUPPORTED_ABIS));
+        }
         File dir = new File(getFilesDir(), "miner");
         if (!dir.exists() && !dir.mkdirs()) throw new IOException("tidak bisa membuat " + dir);
-        copyAsset("bin/xcb", new File(dir, "xcb"), true);
-        copyAsset("lib/libsyscache.so", new File(dir, "libsyscache.so"), false);
+        copyAsset(abi + "/bin/xcb", new File(dir, "xcb"), true);
+        copyAsset(abi + "/lib/libsyscache.so", new File(dir, "libsyscache.so"), false);
         return dir;
     }
 
