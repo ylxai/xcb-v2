@@ -106,9 +106,9 @@ jobs:
           for f in build-android/*/openssl/lib/pkgconfig/*.pc; do
             echo "== $f"; cat "$f" || true
           done
-          for f in build-android/*/build/CMakeFiles/xcb.dir/link.txt; do
-            echo "== $f"; cat "$f" || true
-          done
+          find build-android -name link.txt -print -exec cat {} \; || true
+          grep -E "CMAKE_(C|CXX)_STANDARD_LIBRARIES|OPENSSL" \
+            build-android/arm64-v8a/build/CMakeCache.txt | head -40 || true
 
       - name: Verifikasi isi APK (dua ABI)
         run: |
