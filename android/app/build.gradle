@@ -4,12 +4,22 @@ plugins {
 
 // Repo root = android/.. (sumber CMake tree xcb-v2).
 def repoRoot = rootProject.projectDir.parentFile
-def abi = (findProperty('xcbAbi') ?: 'x86_64').toString()
+// Satu ABI untuk build cepat (default x86_64), atau daftar dipisah koma untuk
+// APK universal: -PxcbAbis=arm64-v8a,x86_64 (dipakai workflow rilis).
+def abisProp = (findProperty('xcbAbis') ?: findProperty('xcbAbi') ?: 'x86_64').toString()
+def abis = abisProp.split(',').collect { it.trim() }.findAll { it }
 def apiLevel = 28
-def assetsDir = file("$buildDir/xcb-assets")
+def assetsRoot = file("$buildDir/xcb-assets")
 // CI mengisi ini dari tag rilis; build lokal memakai default.
 def appVersionName = (findProperty('xcbVersionName') ?: '1.1').toString()
 def appVersionCode = (findProperty('xcbVersionCode') ?: '2').toString().toInteger()
+
+// Keystore rilis hanya dipakai bila keempat env diisi (workflow rilis).
+def ksFile = System.getenv('XCB_KEYSTORE_FILE')
+def ksPassword = System.getenv('XCB_KEYSTORE_PASSWORD')
+def ksAlias = System.getenv('XCB_KEY_ALIAS')
+def ksKeyPassword = System.getenv('XCB_KEY_PASSWORD')
+def haveSigning = ksFile && new File(ksFile).isFile() && ksPassword && ksAlias && ksKeyPassword
 
 android {
     namespace 'com.xcb.miner'
@@ -29,31 +39,63 @@ android {
 
     sourceSets {
         main {
-            assets.srcDirs += [assetsDir]
+            // Tiap ABI punya subdirektori sendiri: <abi>/bin/xcb, <abi>/lib/…
+            // MinerService memilih sesuai Build.SUPPORTED_ABIS saat runtime.
+            assets.srcDirs += [assetsRoot]
+        }
+    }
+
+    signingConfigs {
+        if (haveSigning) {
+            release {
+                storeFile file(ksFile)
+                storePassword ksPassword
+                keyAlias ksAlias
+                keyPassword ksKeyPassword
+            }
         }
     }
 
     buildTypes {
         release {
             minifyEnabled false
+            if (haveSigning) signingConfig signingConfigs.release
         }
+    }
+
+    lint {
+        // APK ini di-sideload (Play Store melarang penambang crypto), dan
+        // targetSdk 28 disengaja agar JIT RandomX tetap hidup. Lint Play
+        // tidak relevan di sini; check fatal lain tetap menggagalkan build.
+        disable 'ExpiredTargetSdkVersion'
     }
 }
 
 // Build biner native (OpenSSL statis + xcb + libsyscache.so) memakai toolchain
 // NDK, lalu hasilnya masuk sebagai assets yang diekstrak saat runtime.
-tasks.register('buildNative', Exec) {
-    workingDir repoRoot
-    commandLine 'sh', "${repoRoot}/android/build-native.sh", abi, "$apiLevel", "$assetsDir"
-    inputs.dir("${repoRoot}/src").withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.dir("${repoRoot}/external").withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.file("${repoRoot}/CMakeLists.txt")
-    // ABI, API level, dan skrip build-nya sendiri adalah input: ganti -PxcbAbi
-    // tanpa clean tidak boleh mengemas biner ABI lama.
-    inputs.property('xcbAbi', abi)
-    inputs.property('xcbApiLevel', apiLevel)
-    inputs.file("${repoRoot}/android/build-native.sh")
-    outputs.dir(assetsDir)
+def nativeTasks = abis.collect { abiName ->
+    def outDir = new File(assetsRoot, abiName)
+    tasks.register("buildNative${abiName.replace('-', '_')}", Exec) {
+        workingDir repoRoot
+        commandLine 'sh', "${repoRoot}/android/build-native.sh", abiName, "$apiLevel", "$outDir"
+        inputs.dir("${repoRoot}/src").withPathSensitivity(PathSensitivity.RELATIVE)
+        inputs.dir("${repoRoot}/external").withPathSensitivity(PathSensitivity.RELATIVE)
+        inputs.file("${repoRoot}/CMakeLists.txt")
+        // ABI, API level, dan skrip build-nya sendiri adalah input: ganti daftar
+        // ABI tanpa clean tidak boleh mengemas biner ABI lama.
+        inputs.property('xcbAbi', abiName)
+        inputs.property('xcbApiLevel', apiLevel)
+        inputs.file("${repoRoot}/android/build-native.sh")
+        outputs.dir(outDir)
+        // Build sebelumnya mungkin meninggalkan ABI yang tidak lagi dipilih;
+        // assets/ ikut dipaketkan apa adanya, jadi bersihkan dulu supaya APK
+        // tidak membawa biner ABI usang.
+        doFirst {
+            assetsRoot.listFiles()?.each { f ->
+                if (f.isDirectory() && !abis.contains(f.name)) f.deleteDir()
+            }
+        }
+    }
 }
 
-tasks.named('preBuild').configure { dependsOn 'buildNative' }
+tasks.named('preBuild').configure { dependsOn nativeTasks }

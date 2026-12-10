@@ -19,9 +19,13 @@ lim gradle build . --project-path android           # atau ./android/gradlew
 `build-native.sh <abi> <api> <assets-out>`:
 
 1. Build **OpenSSL statis** dengan toolchain NDK
-   (`Configure android-<target> -D__ANDROID_API__=<api> no-shared`) — OpenSSL
+   (`Configure android-<target> -D__ANDROID_API__=<api> no-shared no-tests
+   no-ui-console no-zstd no-jitter`) — OpenSSL
    wajib karena kode pool TLS (`ConnPool`/`BlozPool`/`ZcdPool`) dan
    `openssl/sha.h` (`ConnMiner`) menautkannya; tidak ada build tanpa OpenSSL.
+   `no-zstd`/`no-jitter` wajib: OpenSSL 3.5 mengaktifkan keduanya secara
+   default dan menambahkan `-lzstd`/`-l:libjitterentropy.a` ke link statis,
+   yang tidak ada di sysroot NDK.
 2. Build tree xcb-v2 dengan `android.toolchain.cmake`,
    `-DBUILD_TESTING=OFF -DNO_LTO=ON -DOPENSSL_ROOT_DIR=<prefix>`. Flag
    `CMAKE_FIND_ROOT_PATH_MODE_*=BOTH` diperlukan supaya `find_package(OpenSSL)`
@@ -29,6 +33,62 @@ lim gradle build . --project-path android           # atau ./android/gradlew
 3. Salin `xcb` + `libsyscache.so` ke direktori assets.
 
 Hasil: `android/app/build/outputs/apk/debug/app-debug.apk` (~5,6 MB).
+
+Build lokal default hanya ABI `x86_64` (emulator). Untuk APK universal —
+dipakai rilis — beri daftar ABI:
+
+```bash
+./android/gradlew -p android :app:assembleRelease -PxcbAbis=arm64-v8a,x86_64
+```
+
+Assets disusun per ABI (`<abi>/bin/xcb`, `<abi>/lib/libsyscache.so`); saat
+runtime `MinerService` memilih direktori sesuai `Build.SUPPORTED_ABIS`
+(arm64-v8a untuk ponsel, x86_64 untuk emulator) dan menolak perangkat lain
+dengan pesan `ABI perangkat tidak didukung`.
+
+## Rilis APK (GitHub Actions)
+
+`.github/workflows/android-release.yml` membangun APK universal di runner
+Ubuntu (NDK 27.3 + CMake bawaan image) dan menandatanganinya dengan keystore
+dari empat secret repo:
+
+| Secret | Isi |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | `base64 -w0` dari file `.jks` |
+| `ANDROID_KEYSTORE_PASSWORD` | password store |
+| `ANDROID_KEY_ALIAS` | alias kunci (`xcb`) |
+| `ANDROID_KEY_PASSWORD` | password kunci (sama dengan store untuk PKCS12) |
+
+Alur rilis:
+
+- **Tag `v*`** → Release stabil berisi `bloz-miner-<versi>.apk` +
+  `.sha256`. Job ini berjalan berdampingan dengan job tarball Linux di
+  `ci.yml`; keduanya memakai `gh release create` dengan fallback
+  `gh release upload --clobber`, jadi urutan balapan tidak masalah.
+- **Push ke `main`** → prerelease rolling bertag `latest`; asetnya
+  `bloz-miner-latest.apk` + `.sha256`, diganti (`--clobber`) tiap build.
+  Update checker di app **melewati prerelease**, jadi build main tidak pernah
+  ditawarkan sebagai update stabil.
+- **Pull request** yang menyentuh `android/`, `src/`, `external/`, atau
+  workflow ini → build validasi saja (tanpa rilis). PR tidak pernah menerima
+  keystore: langkah signing hanya jalan pada push/tag, dan build yang akan
+  menerbitkan APK **gagal** kalau secret keystore kosong. Tanda tangan
+  diverifikasi terhadap fingerprint sertifikat rilis yang dipin di workflow.
+
+`versionCode` = `GITHUB_RUN_NUMBER` dengan lantai 2 (default build lokal),
+`versionName` = tag tanpa `v`, atau `0.0.<run>` untuk build main supaya
+rilis stabil `v1.x` selalu terlihat lebih baru oleh update checker. Build
+native di-cache lewat `actions/cache` (`build-android/`), jadi build
+berikutnya hanya mengulang CMake incremental.
+
+Keystore rilis disimpan **di luar repo** (mis.
+`~/.android-keys/xcb-release.jks`, 0600) bersama `xcb-release.properties`;
+password tidak boleh dicetak ke chat/log. Untuk memutar keystore, buat yang
+baru lalu set ulang keempat secret — APK lama tidak bisa di-update oleh APK
+ber-keystore baru (Android menolak tanda tangan berbeda; uninstall dulu).
+APK **debug** juga memakai kunci debug, jadi memasang APK release di atas
+instalasi debug perlu uninstall lebih dulu.
+
 
 ## Jalankan
 
@@ -99,5 +159,6 @@ menampilkan wallet/pool/worker/threads/auto-start, dan "Cek update" menjawab
   throttling termal menurunkan HR setelah ~10 menit.
 - Auto-start saat boot kini tersedia sebagai toggle (default mati). Doze tetap
   berlaku; untuk pemakaian lama, matikan optimasi baterai untuk aplikasi ini.
-- Build arm64-v8a untuk ponsel sungguhan: `android/build-native.sh arm64-v8a 28 …`
-  (ABI emulator saat ini x86_64).
+- Build arm64-v8a untuk ponsel sungguhan: pakai APK universal dari release
+  (berisi arm64-v8a + x86_64), atau `android/build-native.sh arm64-v8a 28 …`
+  untuk build manual.

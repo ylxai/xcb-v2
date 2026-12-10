@@ -76,17 +76,20 @@ if [ ! -f "$PREFIX/lib/libssl.a" ] || [ ! -f "$PREFIX/lib/libcrypto.a" ]; then
     mkdir -p "$WORK"
     cd "$WORK"
     if [ ! -f openssl.tar.gz ]; then
-        curl -fsSL -o openssl.tar.gz "$OSSL_URL"
+        curl -fsSL --retry 3 --retry-delay 2 -o openssl.tar.gz "$OSSL_URL"
     fi
     rm -rf "openssl-$OSSL_VER"
     tar xf openssl.tar.gz
     cd "openssl-$OSSL_VER"
     # Resep resmi OpenSSL untuk Android (NOTES-ANDROID.md): clang dari NDK
     # lewat PATH, target + API level lewat Configure.
+    # no-zstd/no-jitter: OpenSSL 3.5 mengaktifkan keduanya secara default dan
+    # menambahkan -lzstd + -l:libjitterentropy.a ke link statis, padahal sysroot
+    # NDK tidak menyediakannya (build GitHub Actions gagal di link arm64).
     PATH="$TOOLCHAIN/bin:$PATH" ANDROID_NDK_ROOT="$NDK" \
         ./Configure "$OSSL_TARGET" -D__ANDROID_API__="$API" \
             --prefix="$PREFIX" --openssldir="$PREFIX/ssl" \
-            no-shared no-tests no-ui-console
+            no-shared no-tests no-ui-console no-zstd no-jitter
     PATH="$TOOLCHAIN/bin:$PATH" make -j"$JOBS" build_libs
     PATH="$TOOLCHAIN/bin:$PATH" make install_sw
     echo "== OpenSSL terpasang di $PREFIX"
@@ -101,6 +104,10 @@ else
     GEN_ARGS=""
 fi
 # shellcheck disable=SC2086
+# Pkg-config dibatasi ke prefix hasil build silang: tanpa ini FindOpenSSL
+# membaca openssl.pc host (runner punya OpenSSL lain) dan menambahkan
+# dependensi yang tidak ada di sysroot NDK, mis. -lzstd/-ljitterentropy.
+PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" PKG_CONFIG_PATH='' \
 "$CMAKE" -S "$ROOT" -B "$BUILD" $GEN_ARGS \
     -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI="$ABI" \

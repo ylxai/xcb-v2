@@ -359,9 +359,15 @@ jobs:
         run: |
           set -euo pipefail
           V="${GITHUB_REF_NAME}"
+          # Job Android (android-release.yml) juga membuat release untuk tag
+          # yang sama; yang kalah balapan mengunggah aset ke release yang ada.
           gh release create "$V" \
             "xcb-${V}-linux-x86_64.tar.gz" \
             "xcb-${V}-linux-x86_64.tar.gz.sha256" \
             --verify-tag \
             --title "$V" \
-            --generate-notes
+            --generate-notes \
+          || gh release upload "$V" \
+            "xcb-${V}-linux-x86_64.tar.gz" \
+            "xcb-${V}-linux-x86_64.tar.gz.sha256" \
+            --clobber
