@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -20,8 +21,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -30,6 +33,10 @@ import java.util.regex.Pattern;
  * Foreground service yang mengekstrak biner xcb dari assets lalu menjalankannya
  * sebagai proses. Pola yang sama dengan Termux: executable diekstrak ke
  * filesDir (bisa dieksekusi) dan dipanggil lewat ProcessBuilder.
+ *
+ * Keandalan: proses yang berhenti sendiri di-restart dengan backoff selama
+ * user masih ingin menambang (mining_desired), dan WatchdogReceiver menghidupkan
+ * lagi service yang dibunuh sistem. Status terstruktur ditulis ke status.json.
  */
 public class MinerService extends Service {
     public static final String ACTION_STOP = "com.xcb.miner.STOP";
@@ -39,37 +46,72 @@ public class MinerService extends Service {
     public static final String EXTRA_ALGO = "algo";
     public static final String EXTRA_THREADS = "threads";
     public static final String LOG_FILE = "miner.log";
+    public static final String LOG_PREV = "miner.log.1";
+    /** Log dirotasi ke miner.log.1 saat melewati batas ini. */
+    public static final long MAX_LOG_BYTES = 1024L * 1024L;
+
+    public static final String STATE_STOPPED = "STOPPED";
+    public static final String STATE_STARTING = "STARTING";
+    public static final String STATE_MINING = "MINING";
+    public static final String STATE_RESTARTING = "RESTARTING";
+    public static final String STATE_ERROR = "ERROR";
 
     private static final String CHANNEL_ID = "miner";
-    private static final String PREFS = "miner";
     private static final int NOTIFICATION_ID = 1;
+    private static final long RETRY_BASE_MS = 5000;
+    private static final long RETRY_MAX_MS = 60000;
+    // Proses yang hidup tapi tidak mengeluarkan output sama sekali dianggap
+    // hang dan dimatikan supaya di-restart lewat jalur backoff.
+    private static final long HANG_TIMEOUT_MS = 5L * 60 * 1000;
+    private static final long LIVENESS_INTERVAL_MS = 60L * 1000;
     private static final Pattern HR_LINE =
             Pattern.compile("HR\\s+(\\d+)\\s+H/s\\s*\\|\\s*found\\s+(\\d+)");
+    private static final Pattern REJECTED_LINE = Pattern.compile("ditolak\\s+(\\d+)");
 
-    // Static supaya Activity bisa membaca status sebenarnya setelah re-create.
-    private static final AtomicBoolean running = new AtomicBoolean(false);
-    // Nomor sesi: proses lama yang selesai setelah restart tidak boleh
-    // mematikan service atau menimpa status sesi baru.
-    private static final AtomicInteger session = new AtomicInteger(0);
+    // Static supaya Activity, ControlReceiver, dan Watchdog bisa membaca status
+    // sebenarnya (satu proses dengan service).
+    private static volatile boolean running = false;
+    private static volatile String state = STATE_STOPPED;
     private static volatile long startedAt = 0;
     private static volatile int lastHr = -1;
     private static volatile int lastFound = 0;
-    // Menyelaraskan publikasi `process` dengan stopMining(): tanpa ini, Stop yang
-    // diketuk saat biner masih diekstrak akan meninggalkan proses yatim yang
-    // terus menambang tanpa foreground service.
-    // Teardown diposting ke main thread supaya serial dengan onStartCommand/
-    // stopMining: cek sesi dan pembersihan tidak bisa disela start sesi baru.
+    private static volatile int lastRejected = 0;
+    private static volatile long lastHrAt = 0;
+    private static volatile long lastOutputAt = 0;
+    private static volatile String lastError = "";
+    private static volatile int lastExit = Integer.MIN_VALUE;
+    private static volatile int restarts = 0;
+    private static volatile long nextRetryAt = 0;
+    private static volatile int pid = -1;
+    // Nomor sesi: proses lama yang selesai setelah restart tidak boleh
+    // mematikan service atau menimpa status sesi baru.
+    private static final AtomicInteger session = new AtomicInteger(0);
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Object procLock = new Object();
     private Process process;
     private PowerManager.WakeLock wakeLock;
-    // Konfigurasi terakhir, untuk resume saat START_STICKY menghidupkan ulang
-    // service setelah sistem membunuhnya. Static hilang bersama proses, jadi
-    // yang bertahan lama disimpan ke SharedPreferences.
-    private static String lastPool, lastWallet, lastWorker, lastAlgo, lastThreads;
+    private Runnable retryRunnable;
+    private Runnable livenessRunnable;
+    // Berapa kali berturut-turut sesi gagal tanpa pernah mencapai HR; untuk backoff.
+    private int consecutiveFailures = 0;
+    // Sesi berjalan sudah pernah mencapai HR (mining sehat) → backoff direset.
+    private volatile boolean sessionMining = false;
+    // Sudah memicu kill karena hang; tunggu onProcessExit sebelum menilai lagi.
+    private volatile boolean hangRestartPending = false;
+
+    private static final class FatalMinerException extends Exception {
+        FatalMinerException(String message) {
+            super(message);
+        }
+    }
 
     public static boolean isRunning() {
-        return running.get();
+        return running;
+    }
+
+    public static String getState() {
+        return state;
     }
 
     /** Waktu mulai sesi mining (epoch ms), 0 kalau tidak jalan. */
@@ -85,6 +127,50 @@ public class MinerService extends Service {
         return lastFound;
     }
 
+    public static int getLastRejected() {
+        return lastRejected;
+    }
+
+    public static long getLastHrAt() {
+        return lastHrAt;
+    }
+
+    public static String getLastError() {
+        return lastError;
+    }
+
+    public static int getLastExit() {
+        return lastExit;
+    }
+
+    public static int getRestarts() {
+        return restarts;
+    }
+
+    public static long getNextRetryAt() {
+        return nextRetryAt;
+    }
+
+    public static int getSession() {
+        return session.get();
+    }
+
+    public static int getPid() {
+        return pid;
+    }
+
+    /**
+     * Dipanggil ControlReceiver sesaat setelah startForegroundService supaya
+     * hasil broadcast dan status.json langsung menunjukkan STARTING, bukan
+     * state lama sebelum service sempat memproses intent.
+     */
+    public static void markStarting() {
+        running = true;
+        state = STATE_STARTING;
+        lastError = "";
+        nextRetryAt = 0;
+    }
+
     public static Intent buildStartIntent(Context context, String pool, String wallet,
                                           String worker, String threads) {
         Intent i = new Intent(context, MinerService.class);
@@ -96,107 +182,155 @@ public class MinerService extends Service {
         return i;
     }
 
-    private void saveConfig(String pool, String wallet, String worker, String algo,
-                            String threads) {
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                .putString("pool", pool)
-                .putString("wallet", wallet)
-                .putString("worker", worker)
-                .putString("algo", algo)
-                .putString("threads", threads == null ? "" : threads)
-                .apply();
-    }
-
-    private boolean restoreConfig() {
-        android.content.SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-        lastPool = p.getString("pool", null);
-        lastWallet = p.getString("wallet", null);
-        lastWorker = p.getString("worker", null);
-        lastAlgo = p.getString("algo", null);
-        String t = p.getString("threads", "");
-        lastThreads = (t == null || t.isEmpty()) ? null : t;
-        return lastPool != null && lastWallet != null;
+    /**
+     * Hentikan mining atas permintaan eksplisit (tombol Stop, remote stop,
+     * reset wizard). Mematikan niat menambang supaya watchdog tidak
+     * menghidupkannya lagi.
+     */
+    public static void requestStop(Context context) {
+        MinerConfig.setMiningDesired(context, false);
+        WatchdogReceiver.cancel(context);
+        running = false;
+        state = STATE_STOPPED;
+        startedAt = 0;
+        lastHr = -1;
+        lastError = "";
+        nextRetryAt = 0;
+        context.stopService(new Intent(context, MinerService.class));
+        StatusWriter.write(context);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            MinerConfig.setMiningDesired(this, false);
+            WatchdogReceiver.cancel(this);
+            state = STATE_STOPPED;
+            startedAt = 0;
+            lastHr = -1;
+            lastError = "";
             stopMining();
             stopForeground(true);
             stopSelf();
+            StatusWriter.write(this);
             return START_NOT_STICKY;
         }
         boolean hasConfig = intent != null
                 && intent.getStringExtra(EXTRA_POOL) != null
                 && intent.getStringExtra(EXTRA_WALLET) != null;
-        if (running.get() && !hasConfig) return START_STICKY;
-        // Wizard/pengaturan dijalankan ulang saat mining aktif: hentikan proses
-        // lama lalu mulai sesi baru dengan konfigurasi yang baru. Tanpa ini
-        // wallet/pool baru tersimpan tapi proses lama tetap menambang.
-        if (running.get()) stopMining();
+        if (running && !hasConfig) return START_STICKY;
+        if (running) stopMining();
 
-        final String pool;
-        final String wallet;
-        final String worker;
-        final String algo;
-        final String threads;
-        if (intent == null) {
-            // Restart dari START_STICKY setelah sistem membunuh service: lanjutkan
-            // konfigurasi terakhir, jangan diam saja tanpa menambang. Static sudah
-            // hilang bersama proses lama, jadi pulihkan dari SharedPreferences.
-            if (lastPool == null && !restoreConfig()) {
-                stopSelf();
-                return START_NOT_STICKY;
-            }
-            pool = lastPool;
-            wallet = lastWallet;
-            worker = lastWorker;
-            algo = lastAlgo;
-            threads = lastThreads;
-        } else {
+        String pool;
+        String wallet;
+        String worker;
+        String algo;
+        String threads;
+        if (hasConfig) {
             pool = intent.getStringExtra(EXTRA_POOL);
             wallet = intent.getStringExtra(EXTRA_WALLET);
             worker = intent.getStringExtra(EXTRA_WORKER);
             algo = intent.getStringExtra(EXTRA_ALGO);
             threads = intent.getStringExtra(EXTRA_THREADS);
-            if (pool == null || wallet == null) {
+            String normWallet = Validate.normalizeWallet(wallet == null ? "" : wallet.trim());
+            if (!Validate.validPool(pool) || !Validate.validWallet(normWallet)) {
+                lastError = "konfigurasi tidak valid";
+                state = STATE_ERROR;
+                running = false;
+                startedAt = 0;
+                MinerConfig.setMiningDesired(this, false);
+                WatchdogReceiver.cancel(this);
+                stopSelf();
+                StatusWriter.write(this);
+                return START_NOT_STICKY;
+            }
+            wallet = normWallet;
+            String w = worker == null || worker.isEmpty()
+                    ? MinerConfig.defaultWorker(this) : worker;
+            if (!Validate.validWorker(w)) {
+                lastError = "worker tidak valid";
+                state = STATE_ERROR;
+                running = false;
+                startedAt = 0;
+                MinerConfig.setMiningDesired(this, false);
+                WatchdogReceiver.cancel(this);
+                stopSelf();
+                StatusWriter.write(this);
+                return START_NOT_STICKY;
+            }
+            worker = w;
+            if (algo == null || algo.isEmpty()) algo = MinerConfig.ALGO;
+            MinerConfig.save(this, pool, wallet, worker, threads);
+        } else {
+            // Restart dari START_STICKY setelah sistem membunuh proses/service:
+            // lanjutkan konfigurasi terakhir hanya bila user masih ingin
+            // menambang — jangan hidupkan lagi setelah Stop eksplisit.
+            if (!MinerConfig.miningDesired(this) || !MinerConfig.setupDone(this)) {
                 stopSelf();
                 return START_NOT_STICKY;
             }
-            lastPool = pool;
-            lastWallet = wallet;
-            lastWorker = worker;
-            lastAlgo = algo;
-            lastThreads = threads;
-            saveConfig(pool, wallet, worker, algo, threads);
+            pool = MinerConfig.pool(this);
+            wallet = MinerConfig.wallet(this);
+            worker = MinerConfig.worker(this);
+            algo = MinerConfig.ALGO;
+            threads = MinerConfig.threads(this);
+            if (pool == null || wallet == null || wallet.isEmpty()) {
+                MinerConfig.setMiningDesired(this, false);
+                WatchdogReceiver.cancel(this);
+                stopSelf();
+                return START_NOT_STICKY;
+            }
         }
 
+        MinerConfig.setMiningDesired(this, true);
+        consecutiveFailures = 0;
+        restarts = 0;
+        lastError = "";
+        lastExit = Integer.MIN_VALUE;
+        lastRejected = 0;
         startedAt = System.currentTimeMillis();
         lastHr = -1;
         lastFound = 0;
-        startForeground(NOTIFICATION_ID, buildNotification("Menyiapkan miner…"));
-        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "xcb:miner");
-        wakeLock.acquire();
+        lastHrAt = 0;
+        nextRetryAt = 0;
+        WatchdogReceiver.schedule(this);
+        MinerConfig.applyHidden(this);
 
-        running.set(true);
-        final String thr = threads;
-        final int mySession = session.incrementAndGet();
-        new Thread(() -> runMiner(pool, wallet, worker, algo, thr, mySession), "xcb-miner").start();
+        state = STATE_STARTING;
+        running = true;
+        startForeground(NOTIFICATION_ID, buildNotification("Menyiapkan miner…"));
+        acquireWakeLock();
+        startSession(pool, wallet, worker, algo, threads);
+        StatusWriter.write(this);
         return START_STICKY;
+    }
+
+    private void startSession(String pool, String wallet, String worker, String algo,
+                              String threads) {
+        final int mySession = session.incrementAndGet();
+        sessionMining = false;
+        hangRestartPending = false;
+        lastHr = -1;
+        lastFound = 0;
+        lastRejected = 0;
+        lastHrAt = 0;
+        lastOutputAt = System.currentTimeMillis();
+        nextRetryAt = 0;
+        state = STATE_STARTING;
+        updateNotification();
+        StatusWriter.write(this);
+        startLiveness();
+        new Thread(() -> runMiner(pool, wallet, worker, algo, threads, mySession), "xcb-miner")
+                .start();
     }
 
     private void runMiner(String pool, String wallet, String worker, String algo, String threads,
                           int mySession) {
         try {
-            // Batasi pertumbuhan log: mulai dari kosong tiap sesi, jangan menumpuk
-            // selamanya di penyimpanan aplikasi.
-            //noinspection ResultOfMethodCallIgnored
-            new File(getFilesDir(), LOG_FILE).delete();
             File dir = extractBinaries();
             File bin = new File(dir, "xcb");
 
-            java.util.List<String> cmd = new java.util.ArrayList<>();
+            List<String> cmd = new ArrayList<>();
             cmd.add(bin.getAbsolutePath());
             cmd.add("-a");
             cmd.add(algo);
@@ -220,47 +354,188 @@ public class MinerService extends Service {
             pb.directory(getFilesDir());
             pb.redirectErrorStream(true);
 
-            appendLog("$ " + String.join(" ", pb.command()));
+            appendLog("$ " + String.join(" ", pb.command()), mySession);
             Process p;
             synchronized (procLock) {
-                if (session.get() != mySession) {
-                    appendLog("== start dibatalkan sebelum proses dibuat ==");
+                if (session.get() != mySession || !MinerConfig.miningDesired(this)) {
+                    appendLog("== start dibatalkan sebelum proses dibuat ==", mySession);
                     return;
                 }
                 p = pb.start();
                 process = p;
+                pid = processPid(p);
             }
-            pumpOutput(p.getInputStream(), mySession);
+            int exit = pumpOutput(p, mySession);
+            mainHandler.post(() -> onProcessExit(exit, mySession));
+        } catch (FatalMinerException e) {
+            final String msg = e.getMessage();
+            mainHandler.post(() -> onFatal(msg, mySession));
         } catch (Exception e) {
             final Exception err = e;
-            mainHandler.post(() -> {
-                if (session.get() != mySession) return;
-                appendLog("ERROR: " + err);
-                stopSelf();
-            });
+            mainHandler.post(() -> onStartFailure(err, mySession));
         }
     }
 
-    private void pumpOutput(InputStream in, int mySession) throws IOException {
-        try (BufferedReader br = new BufferedReader(new InputStreamReader(in))) {
+    private int pumpOutput(Process p, int mySession) {
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
             String line;
             while ((line = br.readLine()) != null) {
                 appendLog(line, mySession);
             }
         } catch (IOException e) {
-            if (running.get()) appendLog("ERROR: output stream terputus: " + e);
+            if (running) appendLog("ERROR: output stream terputus: " + e, mySession);
         }
-        // Sesi sudah diganti (restart dengan konfigurasi baru) atau dihentikan
-        // eksplisit: jangan tutup service yang sekarang menambang. Cek dan
-        // pembersihan berjalan di main thread, serial dengan onStartCommand.
-        mainHandler.post(() -> {
-            if (session.get() != mySession) return;
-            appendLog("== proses miner berakhir ==");
-            running.set(false);
+        int exit = Integer.MIN_VALUE;
+        try {
+            exit = p.waitFor();
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        return exit;
+    }
+
+    /** Proses miner berakhir (sendiri atau dibunuh) — dijalankan di main thread. */
+    private void onProcessExit(int exit, int mySession) {
+        if (session.get() != mySession) return;
+        synchronized (procLock) {
+            process = null;
+            pid = -1;
+        }
+        lastExit = exit;
+        appendLog("== proses miner berakhir ==", mySession);
+        if (!MinerConfig.miningDesired(this)) {
+            running = false;
+            state = STATE_STOPPED;
             startedAt = 0;
             stopForeground(true);
             stopSelf();
-        });
+            StatusWriter.write(this);
+            return;
+        }
+        // Restart otomatis: sesi yang pernah mencapai HR mulai lagi dari
+        // backoff terpendek; kegagalan beruntun naik 5s → 10s → … → 60s.
+        consecutiveFailures = sessionMining ? 1 : consecutiveFailures + 1;
+        long delay = retryDelay(consecutiveFailures);
+        String exitErr = "proses miner berhenti (exit " + exitLabel(exit) + ")";
+        // Alasan hang sudah dicatat; jangan timpa dengan label exit saja.
+        if (lastError == null || !lastError.startsWith("miner tidak merespons")) {
+            lastError = exitErr;
+        }
+        state = STATE_RESTARTING;
+        restarts++;
+        nextRetryAt = System.currentTimeMillis() + delay;
+        appendLog("== miner berhenti; restart dalam " + (delay / 1000)
+                + " dtk (percobaan " + consecutiveFailures + ") ==", mySession);
+        updateNotification();
+        StatusWriter.write(this);
+        scheduleRetry(mySession, delay);
+    }
+
+    private void onStartFailure(Exception e, int mySession) {
+        if (session.get() != mySession) return;
+        appendLog("ERROR: " + e, mySession);
+        if (!MinerConfig.miningDesired(this)) {
+            running = false;
+            state = STATE_STOPPED;
+            startedAt = 0;
+            stopForeground(true);
+            stopSelf();
+            StatusWriter.write(this);
+            return;
+        }
+        consecutiveFailures = sessionMining ? 1 : consecutiveFailures + 1;
+        long delay = retryDelay(consecutiveFailures);
+        lastError = "gagal memulai miner: " + e.getMessage();
+        state = STATE_RESTARTING;
+        restarts++;
+        nextRetryAt = System.currentTimeMillis() + delay;
+        appendLog("== start gagal; restart dalam " + (delay / 1000)
+                + " dtk (percobaan " + consecutiveFailures + ") ==", mySession);
+        updateNotification();
+        StatusWriter.write(this);
+        scheduleRetry(mySession, delay);
+    }
+
+    private void onFatal(String msg, int mySession) {
+        if (session.get() != mySession) return;
+        appendLog("FATAL: " + msg, mySession);
+        lastError = msg;
+        state = STATE_ERROR;
+        running = false;
+        startedAt = 0;
+        MinerConfig.setMiningDesired(this, false);
+        WatchdogReceiver.cancel(this);
+        stopForeground(true);
+        stopSelf();
+        StatusWriter.write(this);
+    }
+
+    private static int processPid(Process p) {
+        try {
+            java.lang.reflect.Field f = p.getClass().getDeclaredField("pid");
+            f.setAccessible(true);
+            return f.getInt(p);
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    private static long retryDelay(int failures) {
+        int shift = Math.max(0, Math.min(failures - 1, 4));
+        return Math.min(RETRY_MAX_MS, RETRY_BASE_MS << shift);
+    }
+
+    private static String exitLabel(int exit) {
+        return exit == Integer.MIN_VALUE ? "?" : String.valueOf(exit);
+    }
+
+    private void scheduleRetry(int mySession, long delay) {
+        if (retryRunnable != null) mainHandler.removeCallbacks(retryRunnable);
+        retryRunnable = () -> {
+            if (session.get() != mySession || !MinerConfig.miningDesired(this)) return;
+            startSession(MinerConfig.pool(this), MinerConfig.wallet(this),
+                    MinerConfig.worker(this), MinerConfig.ALGO, MinerConfig.threads(this));
+        };
+        mainHandler.postDelayed(retryRunnable, delay);
+    }
+
+    /** Cek berkala apakah proses miner masih mengeluarkan output. */
+    private void startLiveness() {
+        if (livenessRunnable != null) mainHandler.removeCallbacks(livenessRunnable);
+        livenessRunnable = () -> {
+            if (!running) {
+                livenessRunnable = null;
+                return;
+            }
+            checkLiveness();
+            if (running && livenessRunnable != null) {
+                mainHandler.postDelayed(livenessRunnable, LIVENESS_INTERVAL_MS);
+            }
+        };
+        mainHandler.postDelayed(livenessRunnable, LIVENESS_INTERVAL_MS);
+    }
+
+    private void checkLiveness() {
+        if (!running || !MinerConfig.miningDesired(this) || hangRestartPending) return;
+        if (!STATE_MINING.equals(state) && !STATE_STARTING.equals(state)) return;
+        long now = System.currentTimeMillis();
+        long last = lastOutputAt;
+        boolean noOutput = last > 0 && now - last > HANG_TIMEOUT_MS;
+        // Proses bisa tetap menulis log error/reconnect tapi tidak pernah
+        // mencapai baris HR lagi; itu juga dianggap macet.
+        long hrAt = lastHrAt;
+        boolean noHr = STATE_MINING.equals(state) && hrAt > 0
+                && now - hrAt > HANG_TIMEOUT_MS;
+        if (!noOutput && !noHr) return;
+        hangRestartPending = true;
+        appendLog("== miner tidak merespons " + (HANG_TIMEOUT_MS / 60000)
+                + " mnt; restart ==", session.get());
+        lastError = "miner tidak merespons (timeout)";
+        Process p;
+        synchronized (procLock) {
+            p = process;
+        }
+        if (p != null) p.destroy();
     }
 
     /**
@@ -275,17 +550,54 @@ public class MinerService extends Service {
     }
 
     /** Ekstrak <abi>/bin/xcb + <abi>/lib/libsyscache.so dari assets ke filesDir/miner. */
-    private File extractBinaries() throws IOException {
+    private File extractBinaries() throws IOException, FatalMinerException {
         String abi = assetAbi();
         if (abi == null) {
-            throw new IOException("ABI perangkat tidak didukung: "
+            throw new FatalMinerException("ABI perangkat tidak didukung: "
                     + Arrays.toString(Build.SUPPORTED_ABIS));
         }
         File dir = new File(getFilesDir(), "miner");
         if (!dir.exists() && !dir.mkdirs()) throw new IOException("tidak bisa membuat " + dir);
-        copyAsset(abi + "/bin/xcb", new File(dir, "xcb"), true);
-        copyAsset(abi + "/lib/libsyscache.so", new File(dir, "libsyscache.so"), false);
+        File bin = new File(dir, "xcb");
+        File lib = new File(dir, "libsyscache.so");
+        File marker = new File(dir, ".assets");
+        // Auto-restart tidak perlu menyalin ulang biner tiap percobaan: cukup
+        // ekstrak saat pertama kali atau setelah APK di-update.
+        String stamp = abi + ":" + assetStamp();
+        if (bin.isFile() && bin.canExecute() && lib.isFile()
+                && stamp.equals(readSmall(marker))) {
+            return dir;
+        }
+        copyAsset(abi + "/bin/xcb", bin, true);
+        copyAsset(abi + "/lib/libsyscache.so", lib, false);
+        writeSmall(marker, stamp);
         return dir;
+    }
+
+    private String assetStamp() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return (pi.versionName == null ? "?" : pi.versionName) + ":" + pi.lastUpdateTime;
+        } catch (Exception e) {
+            return "?";
+        }
+    }
+
+    private static String readSmall(File f) {
+        try (InputStream in = new java.io.FileInputStream(f)) {
+            byte[] b = new byte[256];
+            int n = in.read(b);
+            return n <= 0 ? "" : new String(b, 0, n, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private static void writeSmall(File f, String s) {
+        try (FileOutputStream out = new FileOutputStream(f)) {
+            out.write(s.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ignored) {
+        }
     }
 
     private void copyAsset(String asset, File dst, boolean executable) throws IOException {
@@ -323,39 +635,99 @@ public class MinerService extends Service {
 
     /** Baris dari pump sesi tertentu: notifikasi hanya untuk sesi yang aktif. */
     private synchronized void appendLog(String line, int mySession) {
-        try (FileOutputStream out = new FileOutputStream(new File(getFilesDir(), LOG_FILE), true)) {
-            out.write((line + "\n").getBytes());
-        } catch (IOException ignored) {
+        writeLogLine(line);
+        boolean current = mySession == 0 || session.get() == mySession;
+        if (current) lastOutputAt = System.currentTimeMillis();
+        // Parse counter ditolak dulu supaya snapshot status yang ditulis
+        // setelah baris HR memuat angka ditolak terbaru dari baris yang sama.
+        Matcher r = REJECTED_LINE.matcher(line);
+        if (r.find() && current) {
+            try {
+                lastRejected = Integer.parseInt(r.group(1));
+            } catch (NumberFormatException ignored) {
+            }
         }
         Matcher m = HR_LINE.matcher(line);
-        if (m.find()) {
+        if (m.find() && current && running) {
             try {
                 lastHr = Integer.parseInt(m.group(1));
                 lastFound = Integer.parseInt(m.group(2));
             } catch (NumberFormatException ignored) {
             }
-            // Output sesi lama (buffer setelah restart) tidak boleh menimpa
-            // statistik notifikasi sesi baru.
-            if (mySession == 0 || session.get() == mySession) updateNotification();
+            lastHrAt = System.currentTimeMillis();
+            sessionMining = true;
+            if (STATE_STARTING.equals(state)) state = STATE_MINING;
+            lastError = "";
+            updateNotification();
+            StatusWriter.write(this);
         }
+    }
+
+    /**
+     * Log append-only antar sesi (supaya alasan crash tetap ada setelah
+     * auto-restart) dengan rotasi ke miner.log.1 saat melewati MAX_LOG_BYTES.
+     */
+    private synchronized void writeLogLine(String line) {
+        File dir = getFilesDir();
+        File f = new File(dir, LOG_FILE);
+        try {
+            if (f.length() > MAX_LOG_BYTES) {
+                File prev = new File(dir, LOG_PREV);
+                //noinspection ResultOfMethodCallIgnored
+                if (prev.exists()) prev.delete();
+                //noinspection ResultOfMethodCallIgnored
+                f.renameTo(prev);
+                f = new File(dir, LOG_FILE);
+            }
+            try (FileOutputStream out = new FileOutputStream(f, true)) {
+                out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    private void acquireWakeLock() {
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        if (pm == null) return;
+        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "xcb:miner");
+        wakeLock.setReferenceCounted(false);
+        wakeLock.acquire();
     }
 
     private void stopMining() {
         // Naikkan sesi lebih dulu supaya thread pump proses lama tidak
         // menjalankan pembersihan milik sesi baru.
         session.incrementAndGet();
-        running.set(false);
-        startedAt = 0;
+        running = false;
+        if (retryRunnable != null) {
+            mainHandler.removeCallbacks(retryRunnable);
+            retryRunnable = null;
+        }
+        if (livenessRunnable != null) {
+            mainHandler.removeCallbacks(livenessRunnable);
+            livenessRunnable = null;
+        }
         Process p;
         synchronized (procLock) {
             p = process;
             process = null;
+            pid = -1;
         }
         if (p != null) p.destroy();
         if (wakeLock != null && wakeLock.isHeld()) {
             wakeLock.release();
-            wakeLock = null;
         }
+        wakeLock = null;
+        nextRetryAt = 0;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // Swipe dari recents: service foreground tetap hidup, tapi pasang
+        // watchdog lagi kalau OEM membunuhnya.
+        if (MinerConfig.miningDesired(this)) WatchdogReceiver.schedule(this);
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override
@@ -363,6 +735,13 @@ public class MinerService extends Service {
         stopMining();
         appendLog("== service dihentikan ==");
         stopForeground(true);
+        if (!STATE_ERROR.equals(state)) {
+            state = STATE_STOPPED;
+            startedAt = 0;
+            lastHr = -1;
+            lastError = "";
+        }
+        StatusWriter.write(this);
         super.onDestroy();
     }
 
@@ -374,15 +753,22 @@ public class MinerService extends Service {
     private void updateNotification() {
         // Baris HR yang masih di buffer setelah Stop bisa memanggil ini lagi;
         // jangan hidupkan notifikasi "mining" untuk sesi yang sudah berhenti.
-        if (!running.get()) return;
+        if (!running) return;
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         nm.notify(NOTIFICATION_ID, buildNotification(notificationText()));
     }
 
     private String notificationText() {
+        if (STATE_RESTARTING.equals(state)) {
+            long wait = nextRetryAt > 0
+                    ? Math.max(0, (nextRetryAt - System.currentTimeMillis() + 999) / 1000) : 0;
+            return "Restart dalam " + wait + " dtk: " + lastError;
+        }
+        if (STATE_STARTING.equals(state)) return "Menyiapkan miner…";
         long ms = startedAt == 0 ? 0 : System.currentTimeMillis() - startedAt;
         String hr = lastHr < 0 ? "—" : String.valueOf(lastHr);
-        return "HR " + hr + " H/s · " + lastFound + " share · " + LogParser.uptime(ms);
+        return "HR " + hr + " H/s · " + lastFound + " share · "
+                + LogParser.uptime(ms) + " · " + MinerConfig.worker(this);
     }
 
     private Notification buildNotification(String text) {

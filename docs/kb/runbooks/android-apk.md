@@ -100,14 +100,100 @@ instalasi debug perlu uninstall lebih dulu.
 3. Tap **Mulai mining**. Dashboard menampilkan HR besar, share/ditolak, uptime,
    pool + worker, dan tombol Stop.
 4. Tab **Ringkasan** berisi event penting (login, dataset siap, share, error);
-   tab **Log mentah** berisi log penuh. Ikon gerigi membuka Pengaturan.
+   tab **Log mentah** menampilkan ekor 64 KB terakhir log (file `miner.log`
+   sendiri menyimpan sampai 1 MB sebelum rotasi ke `miner.log.1`). Ikon gerigi
+   membuka Pengaturan.
 5. Notifikasi persisten menampilkan `HR · share · uptime` dengan aksi **Stop**.
 6. Di Pengaturan: ganti pool/worker/threads, toggle **Mulai otomatis saat boot**
    (default mati), dan **Cek update** (GitHub Releases; hanya rilis yang punya
    aset `.apk` yang dianggap update).
 
 Konfigurasi disimpan di `SharedPreferences`, jadi buka app berikutnya langsung
-ke dashboard; tombol "Ganti wallet / jalankan ulang wizard" mengulang wizard.
+ke dashboard; tombol "Ganti wallet / jalankan ulang wizard" menghentikan mining
+lalu mengulang wizard. Wallet juga bisa diedit langsung di Pengaturan; menyimpan
+pengaturan saat mining aktif otomatis me-restart sesi dengan konfigurasi baru.
+
+## Mode tersembunyi & latar belakang
+
+- Pengaturan → **Sembunyikan ikon aplikasi (mode tersembunyi)** mematikan
+  activity-alias `.Launcher` (`setComponentEnabledSetting`, `DONT_KILL_APP`)
+  sehingga ikon hilang dari launcher tanpa menghentikan mining. `MainActivity`
+  tetap aktif: buka lewat notifikasi atau
+  `adb shell am start -n com.xcb.miner/.MainActivity`.
+- Pengaturan menampilkan status **Optimasi baterai** dan tombol untuk membuka
+  dialog pengecualian Doze (`ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`).
+- Notifikasi persisten menampilkan `HR · share · uptime · worker`; aksi Stop
+  tetap tersedia.
+
+## Keandalan (tidak berhenti diam-diam)
+
+- Flag `mining_desired` disimpan saat user memulai mining dan baru dibersihkan
+  oleh Stop eksplisit. Kalau proses `xcb` keluar sendiri (network/pool/fatal),
+  service tetap foreground dan me-restart proses dengan backoff 5 s → 10 s →
+  20 s → 40 s → 60 s (reset setelah sesi pernah mencapai HR). Status dan alasan
+  exit tampil di dashboard (`MENYAMBUNG`, `Restart dalam N dtk · error`) dan di
+  notifikasi.
+- `WatchdogReceiver` (AlarmManager `setAndAllowWhileIdle`, tiap 10 menit)
+  menghidupkan lagi service bila dibunuh sistem/OEM selama `mining_desired`
+  masih true. Service juga `START_STICKY`, menangani `onTaskRemoved`, dan
+  `BootReceiver` memulai ulang setelah reboot (bila autostart) atau setelah APK
+  di-update (`MY_PACKAGE_REPLACED`, bila `mining_desired`; upgrade dari versi
+  lama yang belum punya flag itu dianggap lanjut menambang selama setup selesai).
+- Proses yang hidup tapi tidak mengeluarkan output atau tidak mencapai baris
+  HR sama sekali selama 5 menit (hang/macet) dimatikan lalu di-restart lewat
+  jalur backoff yang sama; watchdog internal mengecek tiap 60 detik.
+- Biner `xcb` + `libsyscache.so` hanya diekstrak ulang saat pertama kali atau
+  setelah APK di-update (penanda `.assets`), jadi auto-restart tidak menyalin
+  ulang biner tiap percobaan.
+
+## Kontrol jarak jauh (arm)
+
+`ControlReceiver` exported menerima broadcast eksplisit:
+
+```sh
+am broadcast -n com.xcb.miner/.ControlReceiver -a com.xcb.miner.CONTROL --es cmd start \
+    --es wallet bz1... --es pool eu.rplant.xyz:7170 \
+    --es worker bloz-n1 --es threads 6 --ez autostart true --ez hidden true
+am broadcast -n com.xcb.miner/.ControlReceiver -a com.xcb.miner.CONTROL --es cmd status
+am broadcast -n com.xcb.miner/.ControlReceiver -a com.xcb.miner.CONTROL --es cmd stop
+am broadcast -n com.xcb.miner/.ControlReceiver -a com.xcb.miner.CONTROL --es cmd config --es pool pool.bloz.org:3334
+am broadcast -n com.xcb.miner/.ControlReceiver -a com.xcb.miner.CONTROL --es cmd hidden --ez hidden false
+```
+
+- `cmd`: `start` | `restart` | `stop` | `config` | `status` | `hidden`.
+  `start`/`restart` menyimpan argumen yang diberikan (sisanya memakai config
+  lama), memvalidasi wallet/pool/worker/threads, lalu menjalankan service.
+  `config` menyimpan saja (me-restart bila mining sedang jalan). `stop`
+  membersihkan `mining_desired` dan membatalkan watchdog.
+- Hasil broadcast dikembalikan sebagai JSON status di result data (`am
+  broadcast` mencetak `data="..."`); argumen tidak valid → `result=1` +
+  `ERROR: ...`.
+- Status yang sama ditulis atomik ke
+  `/sdcard/Android/data/com.xcb.miner/files/status.json`
+  (`getExternalFilesDir`), diperbarui tiap baris HR (10 dtk) dan tiap perubahan
+  state. Field utama: `state` (`STOPPED`/`STARTING`/`MINING`/`RESTARTING`/
+  `ERROR`), `running`, `hr`, `found`, `rejected`, `pid`, `started_at`,
+  `uptime_ms`, `restarts`, `last_exit`, `last_error`, `next_retry_at`,
+  `last_hr_at`, `pool`, `worker`, `threads`, `desired`, `hidden`,
+  `autostart`, `battery_whitelisted`, `version`, `updated_at`. Field `wallet`
+  tidak ditulis ke file eksternal (hanya ada di hasil broadcast).
+- Receiver ini exported supaya bisa dipanggil `adb shell`, tetapi diproteksi
+  `android:permission="android.permission.DUMP"`: hanya pemegang permission itu
+  (adb shell, root, sistem) yang bisa mengirim; broadcast dari aplikasi biasa
+  ditolak AMS. Jangan memakai `getSentFromUid()` untuk ini — `am broadcast`
+  dari shell tidak membagikan identitas pengirim (INVALID_UID di Android 15).
+
+## Performa & log
+
+- `miner.log` append-only antar sesi dengan rotasi ke `miner.log.1` saat
+  melewati 1 MB; alasan crash sesi sebelumnya tidak hilang saat auto-restart.
+- Dashboard membaca log secara inkremental (hanya byte baru, tampilan dibatasi
+  ekor 64 KB terakhir; rotasi dideteksi dari inode file) dan mem-parse baris
+  baru dengan `LogParser.Accumulator`, bukan membaca + mem-parse seluruh file
+  tiap detik.
+- Pengaturan → **Salin log miner ke clipboard** menyalin 200 KB terakhir.
+- Worker default = model perangkat + 8 hex (32 bit) dari `ANDROID_ID`; worker
+  default lama yang hanya berisi model dimigrasikan otomatis ke format baru.
 
 Field **Threads** (kosong = auto) memaksa jumlah thread lewat `-t N`. Ini yang
 menyelamatkan perangkat yang kuota cgroup-nya tidak terbaca dari dalam app:
@@ -157,8 +243,10 @@ menampilkan wallet/pool/worker/threads/auto-start, dan "Cek update" menjawab
 
 - Hasil tambang per ponsel kecil (~$0.04–0.08/hari) dan perangkat akan panas;
   throttling termal menurunkan HR setelah ~10 menit.
-- Auto-start saat boot kini tersedia sebagai toggle (default mati). Doze tetap
-  berlaku; untuk pemakaian lama, matikan optimasi baterai untuk aplikasi ini.
+- Auto-start saat boot tersedia sebagai toggle (default mati). Doze tetap
+  berlaku; kecualikan aplikasi dari optimasi baterai (tombol di Pengaturan)
+  untuk pemakaian lama. Mode tersembunyi hanya menyembunyikan ikon launcher —
+  notifikasi foreground tetap tampil karena diwajibkan Android.
 - Build arm64-v8a untuk ponsel sungguhan: pakai APK universal dari release
   (berisi arm64-v8a + x86_64), atau `android/build-native.sh arm64-v8a 28 …`
   untuk build manual.
