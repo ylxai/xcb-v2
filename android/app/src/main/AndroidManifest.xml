@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
         android:label="@string/app_name"
@@ -15,16 +16,29 @@
         android:allowBackup="false"
         android:usesCleartextTraffic="true">
 
+        <!-- MainActivity tetap exported agar bisa dibuka eksplisit lewat
+             notifikasi / adb walau ikon launcher (activity-alias) disembunyikan. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
-            android:configChanges="orientation|screenSize|keyboardHidden">
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- Ikon launcher: dimatikan/dinyalakan lewat setComponentEnabledSetting
+             (mode tersembunyi). -->
+        <activity-alias
+            android:name=".Launcher"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:enabled="true"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
+            android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
 
         <service
             android:name=".MinerService"
@@ -36,7 +50,25 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- Kontrol jarak jauh via adb: am broadcast ke ControlReceiver dengan
+             action com.xcb.miner.CONTROL (lihat ControlReceiver.java). -->
+        <receiver
+            android:name=".ControlReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.xcb.miner.CONTROL" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Alarm anti-kill (dijadwalkan MinerService, hanya dari dalam app). -->
+        <receiver
+            android:name=".WatchdogReceiver"
+            android:enabled="true"
+            android:exported="false" />
     </application>
 </manifest>

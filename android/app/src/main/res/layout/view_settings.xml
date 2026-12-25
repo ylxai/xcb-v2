@@ -46,15 +46,26 @@
             android:layout_marginTop="22dp"
             android:text="Wallet" />
 
-        <TextView
+        <EditText
             android:id="@+id/settingsWallet"
+            style="@style/Input"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:fontFamily="monospace"
-            android:textColor="@color/muted"
-            android:textIsSelectable="true"
-            android:textSize="12sp" />
+            android:hint="bz1… atau B…"
+            android:inputType="textNoSuggestions"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/settingsWalletError"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Alamat wallet tidak valid"
+            android:textColor="@color/red"
+            android:textSize="12sp"
+            android:visibility="gone" />
 
         <Button
             android:id="@+id/resetWizardButton"
@@ -197,6 +208,45 @@
             android:thumbTint="@color/accent"
             android:trackTint="@color/surface2" />
 
+        <Switch
+            android:id="@+id/settingsHidden"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Sembunyikan ikon aplikasi (mode tersembunyi)"
+            android:textColor="@color/text"
+            android:textSize="14sp"
+            android:thumbTint="@color/accent"
+            android:trackTint="@color/surface2" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="Bila ikon disembunyikan, buka lewat notifikasi atau: adb shell am start -n com.xcb.miner/.MainActivity"
+            android:textColor="@color/muted"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/batteryStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="Optimasi baterai: —"
+            android:textColor="@color/muted"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/batteryButton"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/btn_secondary"
+            android:text="Kecualikan dari optimasi baterai"
+            android:textAllCaps="false"
+            android:textColor="@color/text"
+            android:textSize="13sp" />
+
         <Button
             android:id="@+id/settingsSave"
             android:layout_width="match_parent"
@@ -208,6 +258,24 @@
             android:textColor="@color/on_accent"
             android:textSize="15sp"
             android:textStyle="bold" />
+
+        <TextView
+            style="@style/TextSection"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="28dp"
+            android:text="Log" />
+
+        <Button
+            android:id="@+id/copyLogButton"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/btn_secondary"
+            android:text="Salin log miner ke clipboard"
+            android:textAllCaps="false"
+            android:textColor="@color/text"
+            android:textSize="13sp" />
 
         <TextView
             style="@style/TextSection"

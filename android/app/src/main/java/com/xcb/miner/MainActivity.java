@@ -25,10 +25,10 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileReader;
 import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
 import java.text.NumberFormat;
 import java.util.List;
 
@@ -40,6 +40,11 @@ public class MainActivity extends Activity {
     private static final int STEP_WALLET = 0;
     private static final int STEP_POOL = 1;
     private static final int STEP_THREADS = 2;
+
+    // Log dibaca inkremental (hanya byte baru), bukan seluruh file tiap detik.
+    private static final int MAX_LOG_READ = 128 * 1024;
+    private static final int MAX_LOG_DISPLAY = 64 * 1024;
+    private static final int MAX_EVENTS = 80;
 
     private int step = STEP_WALLET;
     private boolean showLog = false;
@@ -56,6 +61,13 @@ public class MainActivity extends Activity {
         }
     };
 
+    private long logOffset = -1;
+    private String logPending = "";
+    private final StringBuilder logDisplay = new StringBuilder();
+    private final LogParser.Accumulator logAcc = new LogParser.Accumulator(MAX_EVENTS);
+    private String lastLogShown;
+    private String lastSummaryShown;
+
     private View wizardView, dashboardView, settingsView;
     private LinearLayout walletStep, poolStep, threadsStep;
     private TextView stepLabel, walletError, wizardSummary;
@@ -64,19 +76,20 @@ public class MainActivity extends Activity {
     private CheckBox autoThreads;
     private Button backButton, nextButton;
 
-    private TextView statusChip, hrValue, statsLine, poolValue, workerValue;
+    private TextView statusChip, hrValue, statsLine, errorLine, poolValue, workerValue;
     private Button toggleButton;
     private TextView tabSummary, tabLog, summaryList, logText;
     private ScrollView summaryScroll, logScroll;
-    private LinearLayout updateBanner;
+    private LinearLayout updateBanner, permBanner;
     private TextView updateText;
-    private Button updateButton;
+    private Button updateButton, permButton;
 
-    private TextView settingsWallet, settingsVersion, updateStatus;
+    private EditText settingsWallet, settingsCustomPool, settingsWorker, settingsThreads;
+    private TextView settingsWalletError, settingsVersion, updateStatus, batteryStatus;
     private RadioGroup settingsPoolGroup;
-    private EditText settingsCustomPool, settingsWorker, settingsThreads;
     private CheckBox settingsAutoThreads;
-    private Switch settingsAutostart;
+    private Switch settingsAutostart, settingsHidden;
+    private Button batteryButton, copyLogButton;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -84,6 +97,7 @@ public class MainActivity extends Activity {
         setContentView(R.layout.activity_main);
         bindViews();
         wireListeners();
+        MinerConfig.applyHidden(this);
 
         if (MinerConfig.setupDone(this)) {
             showDashboard();
@@ -99,12 +113,21 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(ticker);
         handler.post(ticker);
         if (dashboardView.getVisibility() == View.VISIBLE) maybeCheckUpdate();
+        if (settingsView.getVisibility() == View.VISIBLE) updateBatteryStatus();
+        StatusWriter.write(this);
     }
 
     @Override
     protected void onPause() {
         handler.removeCallbacks(ticker);
         super.onPause();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        refreshDashboard();
     }
 
     private void bindViews() {
@@ -130,12 +153,15 @@ public class MainActivity extends Activity {
         statusChip = findViewById(R.id.statusChip);
         hrValue = findViewById(R.id.hrValue);
         statsLine = findViewById(R.id.statsLine);
+        errorLine = findViewById(R.id.errorLine);
         poolValue = findViewById(R.id.poolValue);
         workerValue = findViewById(R.id.workerValue);
         toggleButton = findViewById(R.id.toggleButton);
         updateBanner = findViewById(R.id.updateBanner);
         updateText = findViewById(R.id.updateText);
         updateButton = findViewById(R.id.updateButton);
+        permBanner = findViewById(R.id.permBanner);
+        permButton = findViewById(R.id.permButton);
         tabSummary = findViewById(R.id.tabSummary);
         tabLog = findViewById(R.id.tabLog);
         summaryList = findViewById(R.id.summaryList);
@@ -144,6 +170,7 @@ public class MainActivity extends Activity {
         logScroll = findViewById(R.id.logScroll);
 
         settingsWallet = findViewById(R.id.settingsWallet);
+        settingsWalletError = findViewById(R.id.settingsWalletError);
         settingsVersion = findViewById(R.id.settingsVersion);
         updateStatus = findViewById(R.id.updateStatus);
         settingsPoolGroup = findViewById(R.id.settingsPoolGroup);
@@ -152,6 +179,10 @@ public class MainActivity extends Activity {
         settingsThreads = findViewById(R.id.settingsThreads);
         settingsAutoThreads = findViewById(R.id.settingsAutoThreads);
         settingsAutostart = findViewById(R.id.settingsAutostart);
+        settingsHidden = findViewById(R.id.settingsHidden);
+        batteryStatus = findViewById(R.id.batteryStatus);
+        batteryButton = findViewById(R.id.batteryButton);
+        copyLogButton = findViewById(R.id.copyLogButton);
     }
 
     private void wireListeners() {
@@ -170,8 +201,7 @@ public class MainActivity extends Activity {
 
         toggleButton.setOnClickListener(v -> {
             if (MinerService.isRunning()) {
-                startService(new Intent(this, MinerService.class)
-                        .setAction(MinerService.ACTION_STOP));
+                MinerService.requestStop(this);
             } else if (MinerConfig.setupDone(this)) {
                 startMining();
             } else {
@@ -179,11 +209,19 @@ public class MainActivity extends Activity {
                 showWizard(STEP_WALLET);
             }
         });
+        permButton.setOnClickListener(v -> {
+            if (Build.VERSION.SDK_INT >= 33) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+            }
+        });
 
         findViewById(R.id.settingsButton).setOnClickListener(v -> openSettings());
         findViewById(R.id.settingsBack).setOnClickListener(v -> showDashboard());
         findViewById(R.id.settingsSave).setOnClickListener(v -> saveSettings());
         findViewById(R.id.resetWizardButton).setOnClickListener(v -> {
+            // Wizard ulang berarti konfigurasi lama tidak dipakai lagi; hentikan
+            // mining dulu supaya tidak ada proses yatim dengan wallet lama.
+            MinerService.requestStop(this);
             MinerConfig.clearSetup(this);
             prefillWizard();
             showWizard(STEP_WALLET);
@@ -194,6 +232,8 @@ public class MainActivity extends Activity {
         settingsAutoThreads.setOnCheckedChangeListener((b, checked) ->
                 settingsThreads.setVisibility(checked ? View.GONE : View.VISIBLE));
         findViewById(R.id.checkUpdateButton).setOnClickListener(v -> checkUpdate(true));
+        batteryButton.setOnClickListener(v -> openBatterySettings());
+        copyLogButton.setOnClickListener(v -> copyLog());
 
         tabSummary.setOnClickListener(v -> setTab(false));
         tabLog.setOnClickListener(v -> setTab(true));
@@ -253,7 +293,7 @@ public class MainActivity extends Activity {
     private void onNext() {
         if (step == STEP_WALLET) {
             String wallet = walletInput.getText().toString().trim();
-            if (!validWallet(wallet)) {
+            if (!Validate.validWallet(wallet)) {
                 walletError.setVisibility(View.VISIBLE);
                 return;
             }
@@ -264,8 +304,12 @@ public class MainActivity extends Activity {
         }
         if (step == STEP_POOL) {
             String pool = wizardPool();
-            if (!validPool(pool)) {
+            if (!Validate.validPool(pool)) {
                 customPoolInput.setError("contoh: host:port");
+                return;
+            }
+            if (!Validate.validWorker(resolvedWorker())) {
+                workerInput.setError("huruf/angka/-_. maks 32");
                 return;
             }
             step = STEP_THREADS;
@@ -274,164 +318,11 @@ public class MainActivity extends Activity {
         }
         String threads = resolveThreads(autoThreads, threadsInput);
         if (threads == null) return;
-        MinerConfig.save(this, wizardPool(), normalizeWallet(walletInput.getText().toString().trim()),
+        MinerConfig.save(this, wizardPool(),
+                Validate.normalizeWallet(walletInput.getText().toString().trim()),
                 resolvedWorker(), threads);
         startMining();
         showDashboard();
-    }
-
-    private static final String BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
-    private static final String BASE58_ALPHABET =
-            "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-
-    /**
-     * bz1… (bech32, checksum BIP-173) atau legacy Base58Check `B…`
-     * (25 byte: version + 20 payload + 4 checksum SHA256d). Checksum menangkap
-     * alamat yang salah ketik sebelum tersimpan dan dipakai menambang.
-     */
-    private boolean validWallet(String w) {
-        // bech32 BLOZ selalu >= 42 karakter, legacy Base58 26–35 karakter.
-        // Ambang panjang memisahkan keduanya, jadi alamat legacy yang kebetulan
-        // diawali "Bz1" tetap sampai ke validator Base58.
-        if (w.length() >= 42) {
-            return w.regionMatches(true, 0, "bz1", 0, 3) && bech32Valid(w);
-        }
-        if (w.length() >= 26 && w.length() <= 35 && w.startsWith("B")) {
-            return base58CheckValid(w);
-        }
-        return false;
-    }
-
-    /** Simpan bech32 dalam bentuk huruf kecil kanonik; legacy B… apa adanya. */
-    private static String normalizeWallet(String w) {
-        // Legacy B… maksimal 35 karakter, jadi ambang 42 memisahkannya dari
-        // alamat Base58 yang kebetulan diawali "Bz1".
-        if (w.length() >= 42 && w.regionMatches(true, 0, "bz1", 0, 3)) {
-            return w.toLowerCase();
-        }
-        return w;
-    }
-
-    /**
-     * Aturan yang sama dengan validator bootstrap.sh: BIP-173/350 per versi
-     * witness (v0 = bech32 const 1, v1+ = bech32m 0x2bc830a3) + struktur
-     * program witness (v0 20/32 byte, v1 32 byte, versi lain 2–40 byte).
-     */
-    private boolean bech32Valid(String addr) {
-        if (!addr.equals(addr.toLowerCase()) && !addr.equals(addr.toUpperCase())) {
-            return false;
-        }
-        String s = addr.toLowerCase();
-        int pos = s.lastIndexOf('1');
-        if (pos < 1 || pos + 7 > s.length()) return false;
-        String hrp = s.substring(0, pos);
-        int dataLen = s.length() - pos - 1;
-        if (dataLen < 6) return false;
-        int[] data = new int[dataLen];
-        for (int i = 0; i < dataLen; i++) {
-            int v = BECH32_CHARSET.indexOf(s.charAt(pos + 1 + i));
-            if (v < 0) return false;
-            data[i] = v;
-        }
-        int witnessVersion = data[0];
-        if (witnessVersion > 16) return false;
-        int constant = witnessVersion == 0 ? 1 : 0x2bc830a3;
-        int[] values = new int[hrp.length() * 2 + 1 + dataLen];
-        int k = 0;
-        for (int i = 0; i < hrp.length(); i++) values[k++] = hrp.charAt(i) >> 5;
-        values[k++] = 0;
-        for (int i = 0; i < hrp.length(); i++) values[k++] = hrp.charAt(i) & 31;
-        for (int v : data) values[k++] = v;
-        if (polymod(values) != constant) return false;
-        // Program witness: data[1..dataLen-7]; 6 grup terakhir checksum.
-        int acc = 0;
-        int bits = 0;
-        int progLen = 0;
-        for (int i = 1; i < dataLen - 6; i++) {
-            acc = (acc << 5) | data[i];
-            bits += 5;
-            while (bits >= 8) {
-                bits -= 8;
-                progLen++;
-            }
-        }
-        if (bits >= 5 || ((acc << (8 - bits)) & 0xFF) != 0) return false;
-        if (witnessVersion == 0) return progLen == 20 || progLen == 32;
-        if (witnessVersion == 1) return progLen == 32;
-        return progLen >= 2 && progLen <= 40;
-    }
-
-    private static int polymod(int[] values) {
-        int[] gen = {0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3};
-        int chk = 1;
-        for (int v : values) {
-            int top = chk >>> 25;
-            chk = ((chk & 0x1ffffff) << 5) ^ v;
-            for (int i = 0; i < 5; i++) {
-                if (((top >>> i) & 1) != 0) chk ^= gen[i];
-            }
-        }
-        return chk;
-    }
-
-    private boolean base58CheckValid(String w) {
-        java.math.BigInteger n = java.math.BigInteger.ZERO;
-        for (int i = 0; i < w.length(); i++) {
-            int d = BASE58_ALPHABET.indexOf(w.charAt(i));
-            if (d < 0) return false;
-            n = n.multiply(java.math.BigInteger.valueOf(58))
-                    .add(java.math.BigInteger.valueOf(d));
-        }
-        // BigInteger membuang nol di depan; Base58 memakai '1' sebagai byte 0x00.
-        int zeros = 0;
-        while (zeros < w.length() && w.charAt(zeros) == '1') zeros++;
-        byte[] raw = n.toByteArray();
-        int off = (raw.length > 1 && raw[0] == 0) ? 1 : 0;
-        byte[] data = new byte[zeros + raw.length - off];
-        System.arraycopy(raw, off, data, zeros, raw.length - off);
-        if (data.length != 25) return false;
-        try {
-            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
-            byte[] h2 = md.digest(md.digest(java.util.Arrays.copyOfRange(data, 0, 21)));
-            for (int i = 0; i < 4; i++) {
-                if (h2[i] != data[21 + i]) return false;
-            }
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    /**
-     * Aturan sama dengan splitHostPort() native, tetapi port wajib ditulis
-     * (preset dan hint app memakai host:port). Menolak "host:notaport",
-     * ":7170", "[]:7170", dan port di luar 1–65535.
-     */
-    private boolean validPool(String v) {
-        if (v.isEmpty()) return false;
-        if (v.startsWith("[")) {
-            int close = v.indexOf(']');
-            if (close <= 1) return false;
-            if (close + 1 >= v.length() || v.charAt(close + 1) != ':') return false;
-            return validPort(v.substring(close + 2));
-        }
-        int colon = v.indexOf(':');
-        if (colon <= 0 || colon != v.lastIndexOf(':')) return false;
-        return validPort(v.substring(colon + 1));
-    }
-
-    private boolean validPort(String s) {
-        if (s.isEmpty()) return false;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c < '0' || c > '9') return false;
-        }
-        try {
-            int p = Integer.parseInt(s);
-            return p >= 1 && p <= 65535;
-        } catch (NumberFormatException e) {
-            return false;
-        }
     }
 
     private String wizardPool() {
@@ -445,7 +336,7 @@ public class MainActivity extends Activity {
 
     private String resolvedWorker() {
         String worker = workerInput.getText().toString().trim();
-        return worker.isEmpty() ? MinerConfig.defaultWorker() : worker;
+        return worker.isEmpty() ? MinerConfig.defaultWorker(this) : worker;
     }
 
     private void pasteWallet() {
@@ -480,43 +371,166 @@ public class MainActivity extends Activity {
 
     private void refreshDashboard() {
         if (dashboardView.getVisibility() != View.VISIBLE) return;
-        String log = readLog();
-        LogParser.Stats st = LogParser.parse(log);
-        boolean running = MinerService.isRunning();
+        boolean logChanged = syncLog();
+        LogParser.Stats st = logAcc.stats;
+        String state = MinerService.getState();
+        boolean active = MinerService.isRunning();
 
         hrValue.setText(st.hr >= 0 ? NumberFormat.getIntegerInstance().format(st.hr) : "—");
-        long ms = running && MinerService.getStartedAt() > 0
+        long ms = active && MinerService.getStartedAt() > 0
                 ? System.currentTimeMillis() - MinerService.getStartedAt() : 0;
         statsLine.setText(st.found + " share · " + st.rejected + " ditolak · "
-                + (running ? LogParser.uptime(ms) : "berhenti"));
+                + (active ? LogParser.uptime(ms) : "berhenti"));
 
-        if (running) {
-            boolean ready = st.hr >= 0;
-            statusChip.setText(ready ? "MINING" : "MENYIAPKAN");
-            statusChip.setTextColor(getColor(ready ? R.color.green : R.color.accent));
+        if (MinerService.STATE_MINING.equals(state)) {
+            statusChip.setText("MINING");
+            statusChip.setTextColor(getColor(R.color.green));
+        } else if (MinerService.STATE_STARTING.equals(state)) {
+            statusChip.setText("MENYIAPKAN");
+            statusChip.setTextColor(getColor(R.color.accent));
+        } else if (MinerService.STATE_RESTARTING.equals(state)) {
+            statusChip.setText("MENYAMBUNG");
+            statusChip.setTextColor(getColor(R.color.accent));
+        } else if (MinerService.STATE_ERROR.equals(state)) {
+            statusChip.setText("GAGAL");
+            statusChip.setTextColor(getColor(R.color.red));
         } else {
             statusChip.setText("BERHENTI");
             statusChip.setTextColor(getColor(R.color.red));
         }
-        toggleButton.setText(running ? "Stop mining" : "Mulai mining");
+
+        String err = MinerService.getLastError();
+        if (MinerService.STATE_RESTARTING.equals(state)) {
+            long wait = MinerService.getNextRetryAt() > 0
+                    ? Math.max(0, (MinerService.getNextRetryAt()
+                    - System.currentTimeMillis() + 999) / 1000) : 0;
+            errorLine.setTextColor(getColor(R.color.accent));
+            errorLine.setText("Restart dalam " + wait + " dtk · " + err
+                    + " · percobaan " + MinerService.getRestarts());
+            errorLine.setVisibility(View.VISIBLE);
+        } else if (err != null && !err.isEmpty()) {
+            errorLine.setTextColor(getColor(R.color.red));
+            errorLine.setText(err);
+            errorLine.setVisibility(View.VISIBLE);
+        } else {
+            errorLine.setVisibility(View.GONE);
+        }
+
+        toggleButton.setText(active ? "Stop mining" : "Mulai mining");
         poolValue.setText(MinerConfig.pool(this));
         workerValue.setText(MinerConfig.worker(this));
 
+        boolean needPerm = Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED;
+        permBanner.setVisibility(needPerm ? View.VISIBLE : View.GONE);
+
         if (showLog) {
-            // Ikuti log hanya kalau pengguna sedang di dasar; kalau sedang
-            // membaca riwayat di atas, jangan lompat ke bawah tiap detik.
-            boolean follow = !logScroll.canScrollVertically(1);
-            logText.setText(log.isEmpty() ? "Belum ada log." : log);
-            if (follow) scrollToBottom(logScroll);
-        } else {
+            if (logChanged || lastLogShown == null) {
+                String text = logDisplay.length() == 0 ? "Belum ada log." : logDisplay.toString();
+                lastLogShown = text;
+                // Ikuti log hanya kalau pengguna sedang di dasar; kalau sedang
+                // membaca riwayat di atas, jangan lompat ke bawah tiap detik.
+                boolean follow = !logScroll.canScrollVertically(1);
+                logText.setText(text);
+                if (follow) scrollToBottom(logScroll);
+            }
+        } else if (logChanged || lastSummaryShown == null) {
+            String text = summaryText(logAcc.events());
+            lastSummaryShown = text;
             boolean follow = !summaryScroll.canScrollVertically(1);
-            summaryList.setText(summaryText(log));
+            summaryList.setText(text);
             if (follow) scrollToBottom(summaryScroll);
         }
     }
 
-    private String summaryText(String log) {
-        List<String> events = LogParser.events(log, 80);
+    /**
+     * Baca hanya byte baru dari miner.log (offset disimpan), lalu feed baris
+     * lengkap ke Accumulator. Jika file dirotasi/dipotong, mulai dari awal.
+     * Mengembalikan true bila tampilan log berubah.
+     */
+    private boolean syncLog() {
+        File f = new File(getFilesDir(), MinerService.LOG_FILE);
+        if (!f.exists()) {
+            if (logOffset >= 0) {
+                resetLog();
+                return true;
+            }
+            return false;
+        }
+        long len = f.length();
+        boolean changed = false;
+        if (logOffset < 0) {
+            resetLog();
+            long start = Math.max(0, len - MAX_LOG_READ);
+            if (start > 0) {
+                try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
+                    raf.seek(start);
+                    int b;
+                    while ((b = raf.read()) >= 0 && b != '\n') {
+                        // buang potongan baris pertama
+                    }
+                    start = raf.getFilePointer();
+                } catch (IOException e) {
+                    start = 0;
+                }
+            }
+            logOffset = start;
+            changed = true;
+        } else if (len < logOffset) {
+            resetLog();
+            logOffset = 0;
+            changed = true;
+        }
+        if (len <= logOffset) return changed;
+        int want = (int) Math.min(len - logOffset, MAX_LOG_READ);
+        byte[] buf = new byte[want];
+        int n = 0;
+        try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
+            raf.seek(logOffset);
+            while (n < want) {
+                int r = raf.read(buf, n, want - n);
+                if (r < 0) break;
+                n += r;
+            }
+        } catch (IOException e) {
+            return changed;
+        }
+        if (n <= 0) return changed;
+        logOffset += n;
+        changed = true;
+        logPending += new String(buf, 0, n, StandardCharsets.UTF_8);
+        int nl;
+        while ((nl = logPending.indexOf('\n')) >= 0) {
+            String line = logPending.substring(0, nl);
+            logPending = logPending.substring(nl + 1);
+            logDisplay.append(line).append('\n');
+            logAcc.feedLine(line);
+        }
+        if (logPending.length() > 8192) {
+            logDisplay.append(logPending).append('\n');
+            logAcc.feedLine(logPending);
+            logPending = "";
+        }
+        if (logDisplay.length() > MAX_LOG_DISPLAY) {
+            int cut = logDisplay.length() - MAX_LOG_DISPLAY;
+            int next = logDisplay.indexOf("\n", cut);
+            if (next >= 0) cut = next + 1;
+            logDisplay.delete(0, cut);
+        }
+        return changed;
+    }
+
+    private void resetLog() {
+        logOffset = 0;
+        logPending = "";
+        logDisplay.setLength(0);
+        logAcc.clear();
+        lastLogShown = null;
+        lastSummaryShown = null;
+    }
+
+    private String summaryText(List<String> events) {
         if (events.isEmpty()) return "Belum ada aktivitas.";
         StringBuilder sb = new StringBuilder();
         for (String e : events) sb.append("• ").append(e).append('\n');
@@ -527,16 +541,38 @@ public class MainActivity extends Activity {
         view.post(() -> view.fullScroll(View.FOCUS_DOWN));
     }
 
-    private String readLog() {
+    private String readLogTail(int maxBytes) {
         File f = new File(getFilesDir(), MinerService.LOG_FILE);
         if (!f.exists()) return "";
-        StringBuilder sb = new StringBuilder();
-        try (BufferedReader br = new BufferedReader(new FileReader(f))) {
-            String line;
-            while ((line = br.readLine()) != null) sb.append(line).append('\n');
-        } catch (IOException ignored) {
+        try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
+            long len = raf.length();
+            long start = Math.max(0, len - maxBytes);
+            raf.seek(start);
+            byte[] b = new byte[(int) (len - start)];
+            int n = raf.read(b);
+            if (n <= 0) return "";
+            String s = new String(b, 0, n, StandardCharsets.UTF_8);
+            if (start > 0) {
+                int nl = s.indexOf('\n');
+                if (nl >= 0) s = s.substring(nl + 1);
+            }
+            return s;
+        } catch (IOException e) {
+            return "";
         }
-        return sb.toString();
+    }
+
+    private void copyLog() {
+        String log = readLogTail(200 * 1024);
+        if (log.isEmpty()) {
+            Toast.makeText(this, "Log kosong", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm == null) return;
+        cm.setPrimaryClip(ClipData.newPlainText("bloz-miner-log", log));
+        Toast.makeText(this, "Log disalin (" + log.length() + " karakter)",
+                Toast.LENGTH_SHORT).show();
     }
 
     private void startMining() {
@@ -560,36 +596,56 @@ public class MainActivity extends Activity {
 
     private void openSettings() {
         settingsWallet.setText(MinerConfig.wallet(this));
+        settingsWalletError.setVisibility(View.GONE);
         settingsWorker.setText(MinerConfig.worker(this));
         String threads = MinerConfig.threads(this);
         settingsAutoThreads.setChecked(threads.isEmpty());
         settingsThreads.setText(threads);
         settingsThreads.setVisibility(threads.isEmpty() ? View.GONE : View.VISIBLE);
         settingsAutostart.setChecked(MinerConfig.autostart(this));
+        settingsHidden.setChecked(MinerConfig.hidden(this));
         selectPool(settingsPoolGroup, MinerConfig.pool(this));
         settingsVersion.setText(getString(R.string.version_fmt, versionName()));
         updateStatus.setText("");
+        updateBatteryStatus();
         wizardView.setVisibility(View.GONE);
         dashboardView.setVisibility(View.GONE);
         settingsView.setVisibility(View.VISIBLE);
     }
 
     private void saveSettings() {
+        String wallet = settingsWallet.getText().toString().trim();
+        if (!Validate.validWallet(wallet)) {
+            settingsWalletError.setVisibility(View.VISIBLE);
+            return;
+        }
+        settingsWalletError.setVisibility(View.GONE);
+        wallet = Validate.normalizeWallet(wallet);
         String pool = settingsPool();
-        if (!validPool(pool)) {
+        if (!Validate.validPool(pool)) {
             settingsCustomPool.setError("contoh: host:port");
             return;
         }
         String worker = settingsWorker.getText().toString().trim();
-        if (worker.isEmpty()) worker = MinerConfig.defaultWorker();
+        if (worker.isEmpty()) worker = MinerConfig.defaultWorker(this);
+        if (!Validate.validWorker(worker)) {
+            settingsWorker.setError("huruf/angka/-_. maks 32");
+            return;
+        }
         String threads = resolveThreads(settingsAutoThreads, settingsThreads);
         if (threads == null) return;
-        MinerConfig.save(this, pool, MinerConfig.wallet(this), worker, threads);
+        boolean wasRunning = MinerService.isRunning();
+        MinerConfig.save(this, pool, wallet, worker, threads);
         MinerConfig.setAutostart(this, settingsAutostart.isChecked());
-        boolean running = MinerService.isRunning();
-        Toast.makeText(this, running
-                ? "Tersimpan — restart mining untuk menerapkan"
-                : "Tersimpan", Toast.LENGTH_SHORT).show();
+        MinerConfig.setHidden(this, settingsHidden.isChecked());
+        if (wasRunning) {
+            // Terapkan konfigurasi baru sekarang juga: service menghentikan
+            // sesi lama lalu mulai sesi baru dengan wallet/pool/worker baru.
+            startMining();
+            Toast.makeText(this, "Tersimpan — mining dimulai ulang", Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(this, "Tersimpan", Toast.LENGTH_SHORT).show();
+        }
         showDashboard();
     }
 
@@ -626,17 +682,42 @@ public class MainActivity extends Activity {
     private String resolveThreads(CheckBox auto, EditText input) {
         if (auto.isChecked()) return "";
         String text = input.getText().toString().trim();
-        int n;
-        try {
-            n = Integer.parseInt(text);
-        } catch (NumberFormatException e) {
-            n = -1;
-        }
-        if (n < 1 || n > 4096) {
+        if (text.isEmpty() || !Validate.validThreads(text)) {
             input.setError("isi 1-4096");
             return null;
         }
-        return String.valueOf(n);
+        return text;
+    }
+
+    private void updateBatteryStatus() {
+        boolean ok = StatusWriter.batteryWhitelisted(this);
+        batteryStatus.setText(ok
+                ? "Optimasi baterai: nonaktif (aplikasi dikecualikan)"
+                : "Optimasi baterai: aktif — Doze bisa menunda mining di latar belakang");
+        batteryButton.setText(ok ? "Sudah dikecualikan" : "Kecualikan dari optimasi baterai");
+        batteryButton.setEnabled(!ok);
+        batteryButton.setAlpha(ok ? 0.5f : 1f);
+    }
+
+    private void openBatterySettings() {
+        if (StatusWriter.batteryWhitelisted(this)) {
+            updateBatteryStatus();
+            return;
+        }
+        try {
+            startActivity(new Intent(
+                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(
+                        android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Exception ignored) {
+                Toast.makeText(this,
+                        "Buka Pengaturan → Baterai → Optimasi baterai",
+                        Toast.LENGTH_LONG).show();
+            }
+        }
     }
 
     private String versionName() {
