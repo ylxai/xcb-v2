@@ -14,9 +14,12 @@ import android.os.Bundle;
  *       --es worker bloz-n1 --es threads 6 --ez autostart true --ez hidden true
  *
  * cmd: start | stop | restart | config | status | hidden
- * Hanya menerima pengirim tepercaya (adb shell/root/app sendiri). Hasilnya
- * JSON status (termasuk field wallet) di result data; result=1 + pesan bila
- * perintah/argumen tidak valid.
+ * Akses dibatasi di manifest dengan android:permission="android.permission.DUMP"
+ * (hanya adb shell/root/sistem yang memegangnya; broadcast dari aplikasi biasa
+ * ditolak AMS). Jangan cek getSentFromUid(): `am broadcast` dari shell tidak
+ * membagikan identitas pengirim (selalu INVALID_UID). Hasilnya JSON status
+ * (termasuk field wallet) di result data; result=1 + pesan bila perintah/
+ * argumen tidak valid.
  */
 public class ControlReceiver extends BroadcastReceiver {
     public static final String ACTION_CONTROL = "com.xcb.miner.CONTROL";
@@ -24,13 +27,6 @@ public class ControlReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         if (intent == null || !ACTION_CONTROL.equals(intent.getAction())) return;
-        // Hanya adb shell (uid 2000), root, atau aplikasi sendiri yang boleh
-        // mengendalikan miner; aplikasi lain tidak bisa mengganti wallet.
-        if (!isTrustedSender()) {
-            setResultCode(1);
-            setResultData("ERROR: pengirim tidak diizinkan");
-            return;
-        }
         try {
             String cmd = strExtra(intent, "cmd");
             if (cmd == null || cmd.isEmpty()) cmd = "status";
@@ -60,11 +56,6 @@ public class ControlReceiver extends BroadcastReceiver {
             setResultCode(1);
             setResultData("ERROR: " + e.getMessage());
         }
-    }
-
-    private boolean isTrustedSender() {
-        int uid = getSentFromUid();
-        return uid == android.os.Process.myUid() || uid == 0 || uid == 2000;
     }
 
     private void handleStart(Context context, Intent intent) {

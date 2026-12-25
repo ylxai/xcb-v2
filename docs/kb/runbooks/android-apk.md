@@ -177,10 +177,11 @@ am broadcast -n com.xcb.miner/.ControlReceiver -a com.xcb.miner.CONTROL --es cmd
   `last_hr_at`, `pool`, `worker`, `threads`, `desired`, `hidden`,
   `autostart`, `battery_whitelisted`, `version`, `updated_at`. Field `wallet`
   tidak ditulis ke file eksternal (hanya ada di hasil broadcast).
-- Receiver ini exported supaya bisa dipanggil `adb shell`, tetapi hanya
-  menerima pengirim dengan UID adb shell (2000), root (0), atau aplikasi
-  sendiri (`getSentFromUid()`); broadcast dari aplikasi lain ditolak
-  (`result=1`).
+- Receiver ini exported supaya bisa dipanggil `adb shell`, tetapi diproteksi
+  `android:permission="android.permission.DUMP"`: hanya pemegang permission itu
+  (adb shell, root, sistem) yang bisa mengirim; broadcast dari aplikasi biasa
+  ditolak AMS. Jangan memakai `getSentFromUid()` untuk ini — `am broadcast`
+  dari shell tidak membagikan identitas pengirim (INVALID_UID di Android 15).
 
 ## Performa & log
 

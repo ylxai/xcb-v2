@@ -55,11 +55,14 @@
         </receiver>
 
         <!-- Kontrol jarak jauh via adb: am broadcast ke ControlReceiver dengan
-             action com.xcb.miner.CONTROL (lihat ControlReceiver.java). -->
+             action com.xcb.miner.CONTROL (lihat ControlReceiver.java).
+             android:permission membatasi pengirim ke pemegang DUMP (adb
+             shell/root/sistem); aplikasi biasa ditolak oleh AMS. -->
         <receiver
             android:name=".ControlReceiver"
             android:enabled="true"
-            android:exported="true">
+            android:exported="true"
+            android:permission="android.permission.DUMP">
             <intent-filter>
                 <action android:name="com.xcb.miner.CONTROL" />
             </intent-filter>
