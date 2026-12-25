@@ -62,6 +62,7 @@ public class MainActivity extends Activity {
     };
 
     private long logOffset = -1;
+    private long logIno = -1;
     private String logPending = "";
     private final StringBuilder logDisplay = new StringBuilder();
     private final LogParser.Accumulator logAcc = new LogParser.Accumulator(MAX_EVENTS);
@@ -366,6 +367,10 @@ public class MainActivity extends Activity {
         tabLog.setTypeface(null, log ? Typeface.BOLD : Typeface.NORMAL);
         summaryScroll.setVisibility(log ? View.GONE : View.VISIBLE);
         logScroll.setVisibility(log ? View.VISIBLE : View.GONE);
+        // Tab yang baru terlihat bisa tertinggal dari update yang sudah
+        // dikonsumsi saat tab lain tampil; paksa render ulang.
+        lastLogShown = null;
+        lastSummaryShown = null;
         refreshDashboard();
     }
 
@@ -459,10 +464,16 @@ public class MainActivity extends Activity {
             return false;
         }
         long len = f.length();
+        long ino = fileIno(f);
         boolean changed = false;
-        if (logOffset < 0) {
+        // Rotasi mengganti miner.log dengan file baru (inode beda); cek inode
+        // supaya file pengganti yang sudah lebih panjang dari offset lama
+        // tetap dibaca dari awal. Panjang < offset menangani pemotongan file.
+        boolean replaced = logOffset >= 0
+                && ((logIno >= 0 && ino >= 0 && ino != logIno) || len < logOffset);
+        if (logOffset < 0 || replaced) {
             resetLog();
-            long start = Math.max(0, len - MAX_LOG_READ);
+            long start = replaced ? 0 : Math.max(0, len - MAX_LOG_READ);
             if (start > 0) {
                 try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
                     raf.seek(start);
@@ -476,11 +487,10 @@ public class MainActivity extends Activity {
                 }
             }
             logOffset = start;
+            logIno = ino;
             changed = true;
-        } else if (len < logOffset) {
-            resetLog();
-            logOffset = 0;
-            changed = true;
+        } else if (ino >= 0) {
+            logIno = ino;
         }
         if (len <= logOffset) return changed;
         int want = (int) Math.min(len - logOffset, MAX_LOG_READ);
@@ -523,11 +533,21 @@ public class MainActivity extends Activity {
 
     private void resetLog() {
         logOffset = 0;
+        logIno = -1;
         logPending = "";
         logDisplay.setLength(0);
         logAcc.clear();
         lastLogShown = null;
         lastSummaryShown = null;
+    }
+
+    /** Inode file log (0 bila tidak tersedia) untuk mendeteksi rotasi. */
+    private static long fileIno(File f) {
+        try {
+            return android.system.Os.stat(f.getAbsolutePath()).st_ino;
+        } catch (Exception e) {
+            return -1;
+        }
     }
 
     private String summaryText(List<String> events) {

@@ -60,6 +60,10 @@ public class MinerService extends Service {
     private static final int NOTIFICATION_ID = 1;
     private static final long RETRY_BASE_MS = 5000;
     private static final long RETRY_MAX_MS = 60000;
+    // Proses yang hidup tapi tidak mengeluarkan output sama sekali dianggap
+    // hang dan dimatikan supaya di-restart lewat jalur backoff.
+    private static final long HANG_TIMEOUT_MS = 5L * 60 * 1000;
+    private static final long LIVENESS_INTERVAL_MS = 60L * 1000;
     private static final Pattern HR_LINE =
             Pattern.compile("HR\\s+(\\d+)\\s+H/s\\s*\\|\\s*found\\s+(\\d+)");
     private static final Pattern REJECTED_LINE = Pattern.compile("ditolak\\s+(\\d+)");
@@ -73,6 +77,7 @@ public class MinerService extends Service {
     private static volatile int lastFound = 0;
     private static volatile int lastRejected = 0;
     private static volatile long lastHrAt = 0;
+    private static volatile long lastOutputAt = 0;
     private static volatile String lastError = "";
     private static volatile int lastExit = Integer.MIN_VALUE;
     private static volatile int restarts = 0;
@@ -87,10 +92,13 @@ public class MinerService extends Service {
     private Process process;
     private PowerManager.WakeLock wakeLock;
     private Runnable retryRunnable;
+    private Runnable livenessRunnable;
     // Berapa kali berturut-turut sesi gagal tanpa pernah mencapai HR; untuk backoff.
     private int consecutiveFailures = 0;
     // Sesi berjalan sudah pernah mencapai HR (mining sehat) → backoff direset.
     private volatile boolean sessionMining = false;
+    // Sudah memicu kill karena hang; tunggu onProcessExit sebelum menilai lagi.
+    private volatile boolean hangRestartPending = false;
 
     private static final class FatalMinerException extends Exception {
         FatalMinerException(String message) {
@@ -149,6 +157,18 @@ public class MinerService extends Service {
 
     public static int getPid() {
         return pid;
+    }
+
+    /**
+     * Dipanggil ControlReceiver sesaat setelah startForegroundService supaya
+     * hasil broadcast dan status.json langsung menunjukkan STARTING, bukan
+     * state lama sebelum service sempat memproses intent.
+     */
+    public static void markStarting() {
+        running = true;
+        state = STATE_STARTING;
+        lastError = "";
+        nextRetryAt = 0;
     }
 
     public static Intent buildStartIntent(Context context, String pool, String wallet,
@@ -217,6 +237,9 @@ public class MinerService extends Service {
                 lastError = "konfigurasi tidak valid";
                 state = STATE_ERROR;
                 running = false;
+                startedAt = 0;
+                MinerConfig.setMiningDesired(this, false);
+                WatchdogReceiver.cancel(this);
                 stopSelf();
                 StatusWriter.write(this);
                 return START_NOT_STICKY;
@@ -228,6 +251,9 @@ public class MinerService extends Service {
                 lastError = "worker tidak valid";
                 state = STATE_ERROR;
                 running = false;
+                startedAt = 0;
+                MinerConfig.setMiningDesired(this, false);
+                WatchdogReceiver.cancel(this);
                 stopSelf();
                 StatusWriter.write(this);
                 return START_NOT_STICKY;
@@ -237,8 +263,9 @@ public class MinerService extends Service {
             MinerConfig.save(this, pool, wallet, worker, threads);
         } else {
             // Restart dari START_STICKY setelah sistem membunuh proses/service:
-            // lanjutkan konfigurasi terakhir, jangan diam saja tanpa menambang.
-            if (!MinerConfig.setupDone(this)) {
+            // lanjutkan konfigurasi terakhir hanya bila user masih ingin
+            // menambang — jangan hidupkan lagi setelah Stop eksplisit.
+            if (!MinerConfig.miningDesired(this) || !MinerConfig.setupDone(this)) {
                 stopSelf();
                 return START_NOT_STICKY;
             }
@@ -248,6 +275,8 @@ public class MinerService extends Service {
             algo = MinerConfig.ALGO;
             threads = MinerConfig.threads(this);
             if (pool == null || wallet == null || wallet.isEmpty()) {
+                MinerConfig.setMiningDesired(this, false);
+                WatchdogReceiver.cancel(this);
                 stopSelf();
                 return START_NOT_STICKY;
             }
@@ -280,14 +309,17 @@ public class MinerService extends Service {
                               String threads) {
         final int mySession = session.incrementAndGet();
         sessionMining = false;
+        hangRestartPending = false;
         lastHr = -1;
         lastFound = 0;
         lastRejected = 0;
         lastHrAt = 0;
+        lastOutputAt = System.currentTimeMillis();
         nextRetryAt = 0;
         state = STATE_STARTING;
         updateNotification();
         StatusWriter.write(this);
+        startLiveness();
         new Thread(() -> runMiner(pool, wallet, worker, algo, threads, mySession), "xcb-miner")
                 .start();
     }
@@ -384,7 +416,11 @@ public class MinerService extends Service {
         // backoff terpendek; kegagalan beruntun naik 5s → 10s → … → 60s.
         consecutiveFailures = sessionMining ? 1 : consecutiveFailures + 1;
         long delay = retryDelay(consecutiveFailures);
-        lastError = "proses miner berhenti (exit " + exitLabel(exit) + ")";
+        String exitErr = "proses miner berhenti (exit " + exitLabel(exit) + ")";
+        // Alasan hang sudah dicatat; jangan timpa dengan label exit saja.
+        if (lastError == null || !lastError.startsWith("miner tidak merespons")) {
+            lastError = exitErr;
+        }
         state = STATE_RESTARTING;
         restarts++;
         nextRetryAt = System.currentTimeMillis() + delay;
@@ -461,6 +497,45 @@ public class MinerService extends Service {
                     MinerConfig.worker(this), MinerConfig.ALGO, MinerConfig.threads(this));
         };
         mainHandler.postDelayed(retryRunnable, delay);
+    }
+
+    /** Cek berkala apakah proses miner masih mengeluarkan output. */
+    private void startLiveness() {
+        if (livenessRunnable != null) mainHandler.removeCallbacks(livenessRunnable);
+        livenessRunnable = () -> {
+            if (!running) {
+                livenessRunnable = null;
+                return;
+            }
+            checkLiveness();
+            if (running && livenessRunnable != null) {
+                mainHandler.postDelayed(livenessRunnable, LIVENESS_INTERVAL_MS);
+            }
+        };
+        mainHandler.postDelayed(livenessRunnable, LIVENESS_INTERVAL_MS);
+    }
+
+    private void checkLiveness() {
+        if (!running || !MinerConfig.miningDesired(this) || hangRestartPending) return;
+        if (!STATE_MINING.equals(state) && !STATE_STARTING.equals(state)) return;
+        long now = System.currentTimeMillis();
+        long last = lastOutputAt;
+        boolean noOutput = last > 0 && now - last > HANG_TIMEOUT_MS;
+        // Proses bisa tetap menulis log error/reconnect tapi tidak pernah
+        // mencapai baris HR lagi; itu juga dianggap macet.
+        long hrAt = lastHrAt;
+        boolean noHr = STATE_MINING.equals(state) && hrAt > 0
+                && now - hrAt > HANG_TIMEOUT_MS;
+        if (!noOutput && !noHr) return;
+        hangRestartPending = true;
+        appendLog("== miner tidak merespons " + (HANG_TIMEOUT_MS / 60000)
+                + " mnt; restart ==", session.get());
+        lastError = "miner tidak merespons (timeout)";
+        Process p;
+        synchronized (procLock) {
+            p = process;
+        }
+        if (p != null) p.destroy();
     }
 
     /**
@@ -562,6 +637,16 @@ public class MinerService extends Service {
     private synchronized void appendLog(String line, int mySession) {
         writeLogLine(line);
         boolean current = mySession == 0 || session.get() == mySession;
+        if (current) lastOutputAt = System.currentTimeMillis();
+        // Parse counter ditolak dulu supaya snapshot status yang ditulis
+        // setelah baris HR memuat angka ditolak terbaru dari baris yang sama.
+        Matcher r = REJECTED_LINE.matcher(line);
+        if (r.find() && current) {
+            try {
+                lastRejected = Integer.parseInt(r.group(1));
+            } catch (NumberFormatException ignored) {
+            }
+        }
         Matcher m = HR_LINE.matcher(line);
         if (m.find() && current && running) {
             try {
@@ -575,13 +660,6 @@ public class MinerService extends Service {
             lastError = "";
             updateNotification();
             StatusWriter.write(this);
-        }
-        Matcher r = REJECTED_LINE.matcher(line);
-        if (r.find() && current) {
-            try {
-                lastRejected = Integer.parseInt(r.group(1));
-            } catch (NumberFormatException ignored) {
-            }
         }
     }
 
@@ -625,6 +703,10 @@ public class MinerService extends Service {
         if (retryRunnable != null) {
             mainHandler.removeCallbacks(retryRunnable);
             retryRunnable = null;
+        }
+        if (livenessRunnable != null) {
+            mainHandler.removeCallbacks(livenessRunnable);
+            livenessRunnable = null;
         }
         Process p;
         synchronized (procLock) {

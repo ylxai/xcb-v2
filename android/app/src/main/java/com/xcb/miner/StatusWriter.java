@@ -15,7 +15,12 @@ import java.nio.charset.StandardCharsets;
  * Status terstruktur untuk kontrol jarak jauh: ditulis ke
  * /sdcard/Android/data/com.xcb.miner/files/status.json (getExternalFilesDir)
  * supaya bisa dibaca `adb shell cat ...` tanpa UI/uiautomator, atau lewat
- * `am broadcast -a com.xcb.miner.CONTROL --es cmd status`.
+ * `am broadcast -n com.xcb.miner/.ControlReceiver -a com.xcb.miner.CONTROL
+ * --es cmd status`.
+ *
+ * File eksternal tidak memuat wallet (bisa dibaca aplikasi lain yang punya
+ * READ_EXTERNAL_STORAGE di Android 7–10); wallet hanya ada di hasil broadcast
+ * yang sudah dibatasi ke pengirim tepercaya (adb shell/root/app sendiri).
  */
 public final class StatusWriter {
     public static final String FILE = "status.json";
@@ -24,6 +29,10 @@ public final class StatusWriter {
     }
 
     public static String buildJson(Context c) {
+        return buildJson(c, false);
+    }
+
+    public static String buildJson(Context c, boolean includeWallet) {
         JSONObject o = new JSONObject();
         try {
             long now = System.currentTimeMillis();
@@ -45,7 +54,7 @@ public final class StatusWriter {
             o.put("next_retry_at", MinerService.getNextRetryAt());
             o.put("last_hr_at", MinerService.getLastHrAt());
             o.put("pool", MinerConfig.pool(c));
-            o.put("wallet", MinerConfig.wallet(c));
+            if (includeWallet) o.put("wallet", MinerConfig.wallet(c));
             o.put("worker", MinerConfig.worker(c));
             o.put("threads", MinerConfig.threads(c));
             o.put("desired", MinerConfig.miningDesired(c));

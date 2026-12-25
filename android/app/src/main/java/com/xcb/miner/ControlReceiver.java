@@ -14,8 +14,9 @@ import android.os.Bundle;
  *       --es worker bloz-n1 --es threads 6 --ez autostart true --ez hidden true
  *
  * cmd: start | stop | restart | config | status | hidden
- * Hasilnya JSON status yang sama dengan status.json (result=1 + pesan bila
- * perintah/argumen tidak valid).
+ * Hanya menerima pengirim tepercaya (adb shell/root/app sendiri). Hasilnya
+ * JSON status (termasuk field wallet) di result data; result=1 + pesan bila
+ * perintah/argumen tidak valid.
  */
 public class ControlReceiver extends BroadcastReceiver {
     public static final String ACTION_CONTROL = "com.xcb.miner.CONTROL";
@@ -23,6 +24,13 @@ public class ControlReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         if (intent == null || !ACTION_CONTROL.equals(intent.getAction())) return;
+        // Hanya adb shell (uid 2000), root, atau aplikasi sendiri yang boleh
+        // mengendalikan miner; aplikasi lain tidak bisa mengganti wallet.
+        if (!isTrustedSender()) {
+            setResultCode(1);
+            setResultData("ERROR: pengirim tidak diizinkan");
+            return;
+        }
         try {
             String cmd = strExtra(intent, "cmd");
             if (cmd == null || cmd.isEmpty()) cmd = "status";
@@ -47,11 +55,16 @@ public class ControlReceiver extends BroadcastReceiver {
             }
             StatusWriter.write(context);
             setResultCode(0);
-            setResultData(StatusWriter.buildJson(context));
+            setResultData(StatusWriter.buildJson(context, true));
         } catch (Exception e) {
             setResultCode(1);
             setResultData("ERROR: " + e.getMessage());
         }
+    }
+
+    private boolean isTrustedSender() {
+        int uid = getSentFromUid();
+        return uid == android.os.Process.myUid() || uid == 0 || uid == 2000;
     }
 
     private void handleStart(Context context, Intent intent) {
@@ -69,6 +82,7 @@ public class ControlReceiver extends BroadcastReceiver {
                 MinerConfig.threads(context));
         if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(svc);
         else context.startService(svc);
+        MinerService.markStarting();
     }
 
     private void handleConfig(Context context, Intent intent) {
@@ -86,6 +100,7 @@ public class ControlReceiver extends BroadcastReceiver {
                 MinerConfig.threads(context));
         if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(svc);
         else context.startService(svc);
+        MinerService.markStarting();
     }
 
     private void handleHidden(Context context, Intent intent) {
@@ -118,6 +133,17 @@ public class ControlReceiver extends BroadcastReceiver {
             return "threads harus 1-4096 atau kosong (auto)";
         }
 
+        // Parse semua boolean dulu sebelum menyimpan apa pun supaya perintah
+        // yang ditolak tidak meninggalkan perubahan sebagian.
+        Boolean autostart;
+        Boolean hidden;
+        try {
+            autostart = boolExtra(intent, "autostart");
+            hidden = boolExtra(intent, "hidden");
+        } catch (IllegalArgumentException e) {
+            return e.getMessage();
+        }
+
         String effPool = pool != null && !pool.isEmpty() ? pool : MinerConfig.pool(context);
         String effWallet = wallet != null && !wallet.isEmpty()
                 ? wallet : MinerConfig.wallet(context);
@@ -126,10 +152,7 @@ public class ControlReceiver extends BroadcastReceiver {
         String effThreads = hasThreads
                 ? (threads == null ? "" : threads) : MinerConfig.threads(context);
         MinerConfig.save(context, effPool, effWallet, effWorker, effThreads);
-
-        Boolean autostart = boolExtra(intent, "autostart");
         if (autostart != null) MinerConfig.setAutostart(context, autostart);
-        Boolean hidden = boolExtra(intent, "hidden");
         if (hidden != null) MinerConfig.setHidden(context, hidden);
         return null;
     }

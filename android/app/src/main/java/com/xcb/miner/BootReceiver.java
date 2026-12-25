@@ -17,7 +17,15 @@ public class BootReceiver extends BroadcastReceiver {
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
             if (!MinerConfig.autostart(context) || !MinerConfig.setupDone(context)) return;
         } else if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
-            if (!MinerConfig.miningDesired(context) || !MinerConfig.setupDone(context)) return;
+            if (!MinerConfig.setupDone(context) || MinerConfig.wallet(context).isEmpty()) {
+                return;
+            }
+            // Versi lama belum menyimpan mining_desired; update dari versi itu
+            // dianggap tetap ingin menambang selama setup sudah selesai.
+            if (!MinerConfig.hasMiningDesired(context)) {
+                MinerConfig.setMiningDesired(context, true);
+            }
+            if (!MinerConfig.miningDesired(context)) return;
         } else {
             return;
         }

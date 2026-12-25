@@ -53,7 +53,18 @@ public final class MinerConfig {
     }
 
     public static String worker(Context c) {
-        return prefs(c).getString(KEY_WORKER, defaultWorker(c));
+        SharedPreferences p = prefs(c);
+        String saved = p.getString(KEY_WORKER, "");
+        if (saved.isEmpty()) return defaultWorker(c);
+        // Versi lama menyimpan nama default hanya dari model perangkat (tanpa
+        // pembeda perangkat) sehingga beberapa emulator tergabung jadi satu
+        // worker di pool; migrasikan otomatis ke nama default baru.
+        if (saved.equals(legacyDefaultWorker())) {
+            String migrated = defaultWorker(c);
+            p.edit().putString(KEY_WORKER, migrated).apply();
+            return migrated;
+        }
+        return saved;
     }
 
     /** Kosong = auto (kuota cgroup / paralelisme terukur). */
@@ -71,6 +82,11 @@ public final class MinerConfig {
 
     public static boolean miningDesired(Context c) {
         return prefs(c).getBoolean(KEY_DESIRED, false);
+    }
+
+    /** False pada instalasi yang di-upgrade dari versi sebelum KEY_DESIRED ada. */
+    public static boolean hasMiningDesired(Context c) {
+        return prefs(c).contains(KEY_DESIRED);
     }
 
     public static void setMiningDesired(Context c, boolean value) {
@@ -156,23 +172,38 @@ public final class MinerConfig {
     }
 
     /**
-     * Nama worker default dari model perangkat + 4 hex dari ANDROID_ID, supaya
-     * beberapa emulator dengan model identik tidak bertabrakan di pool.
+     * Nama worker default dari model perangkat + 8 hex (32 bit) dari
+     * ANDROID_ID, supaya beberapa emulator dengan model identik tidak
+     * bertabrakan di pool.
      */
     public static String defaultWorker(Context c) {
-        String model = Build.MODEL == null ? "android" : Build.MODEL;
-        String s = model.toLowerCase().replaceAll("[^a-z0-9]+", "-");
-        s = s.replaceAll("^-+", "").replaceAll("-+$", "");
-        if (s.isEmpty()) s = "android";
-        if (s.length() > 18) s = s.substring(0, 18);
-        s = s.replaceAll("-+$", "");
+        String s = modelPrefix();
         String id = null;
         try {
             id = Settings.Secure.getString(c.getContentResolver(), Settings.Secure.ANDROID_ID);
         } catch (Exception ignored) {
         }
         if (id == null) id = "";
-        String suffix = String.format("%04x", id.hashCode() & 0xffff);
+        String suffix = String.format("%08x", id.hashCode() & 0xffffffffL);
         return s + "-" + suffix;
+    }
+
+    private static String modelPrefix() {
+        String model = Build.MODEL == null ? "android" : Build.MODEL;
+        String s = model.toLowerCase().replaceAll("[^a-z0-9]+", "-");
+        s = s.replaceAll("^-+", "").replaceAll("-+$", "");
+        if (s.isEmpty()) s = "android";
+        if (s.length() > 18) s = s.substring(0, 18);
+        return s.replaceAll("-+$", "");
+    }
+
+    /** Nama default versi lama (hanya model, maks 24 karakter). */
+    private static String legacyDefaultWorker() {
+        String model = Build.MODEL == null ? "android" : Build.MODEL;
+        String s = model.toLowerCase().replaceAll("[^a-z0-9]+", "-");
+        s = s.replaceAll("^-+", "").replaceAll("-+$", "");
+        if (s.isEmpty()) s = "android";
+        if (s.length() > 24) s = s.substring(0, 24);
+        return s;
     }
 }

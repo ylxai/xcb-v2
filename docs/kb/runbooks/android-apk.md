@@ -100,7 +100,9 @@ instalasi debug perlu uninstall lebih dulu.
 3. Tap **Mulai mining**. Dashboard menampilkan HR besar, share/ditolak, uptime,
    pool + worker, dan tombol Stop.
 4. Tab **Ringkasan** berisi event penting (login, dataset siap, share, error);
-   tab **Log mentah** berisi log penuh. Ikon gerigi membuka Pengaturan.
+   tab **Log mentah** menampilkan ekor 64 KB terakhir log (file `miner.log`
+   sendiri menyimpan sampai 1 MB sebelum rotasi ke `miner.log.1`). Ikon gerigi
+   membuka Pengaturan.
 5. Notifikasi persisten menampilkan `HR · share · uptime` dengan aksi **Stop**.
 6. Di Pengaturan: ganti pool/worker/threads, toggle **Mulai otomatis saat boot**
    (default mati), dan **Cek update** (GitHub Releases; hanya rilis yang punya
@@ -135,7 +137,11 @@ pengaturan saat mining aktif otomatis me-restart sesi dengan konfigurasi baru.
   menghidupkan lagi service bila dibunuh sistem/OEM selama `mining_desired`
   masih true. Service juga `START_STICKY`, menangani `onTaskRemoved`, dan
   `BootReceiver` memulai ulang setelah reboot (bila autostart) atau setelah APK
-  di-update (`MY_PACKAGE_REPLACED`, bila `mining_desired`).
+  di-update (`MY_PACKAGE_REPLACED`, bila `mining_desired`; upgrade dari versi
+  lama yang belum punya flag itu dianggap lanjut menambang selama setup selesai).
+- Proses yang hidup tapi tidak mengeluarkan output atau tidak mencapai baris
+  HR sama sekali selama 5 menit (hang/macet) dimatikan lalu di-restart lewat
+  jalur backoff yang sama; watchdog internal mengecek tiap 60 detik.
 - Biner `xcb` + `libsyscache.so` hanya diekstrak ulang saat pertama kali atau
   setelah APK di-update (penanda `.assets`), jadi auto-restart tidak menyalin
   ulang biner tiap percobaan.
@@ -168,20 +174,25 @@ am broadcast -n com.xcb.miner/.ControlReceiver -a com.xcb.miner.CONTROL --es cmd
   state. Field utama: `state` (`STOPPED`/`STARTING`/`MINING`/`RESTARTING`/
   `ERROR`), `running`, `hr`, `found`, `rejected`, `pid`, `started_at`,
   `uptime_ms`, `restarts`, `last_exit`, `last_error`, `next_retry_at`,
-  `last_hr_at`, `pool`, `wallet`, `worker`, `threads`, `desired`, `hidden`,
-  `autostart`, `battery_whitelisted`, `version`, `updated_at`.
-- Receiver ini exported supaya bisa dipanggil `adb shell`; pada perangkat
-  khusus tambang tidak ada aplikasi lain yang tidak dipercaya. Jangan andalkan
-  sebagai batas keamanan di ponsel pribadi.
+  `last_hr_at`, `pool`, `worker`, `threads`, `desired`, `hidden`,
+  `autostart`, `battery_whitelisted`, `version`, `updated_at`. Field `wallet`
+  tidak ditulis ke file eksternal (hanya ada di hasil broadcast).
+- Receiver ini exported supaya bisa dipanggil `adb shell`, tetapi hanya
+  menerima pengirim dengan UID adb shell (2000), root (0), atau aplikasi
+  sendiri (`getSentFromUid()`); broadcast dari aplikasi lain ditolak
+  (`result=1`).
 
 ## Performa & log
 
 - `miner.log` append-only antar sesi dengan rotasi ke `miner.log.1` saat
   melewati 1 MB; alasan crash sesi sebelumnya tidak hilang saat auto-restart.
 - Dashboard membaca log secara inkremental (hanya byte baru, tampilan dibatasi
-  64 KB terakhir) dan mem-parse baris baru dengan `LogParser.Accumulator`,
-  bukan membaca + mem-parse seluruh file tiap detik.
+  ekor 64 KB terakhir; rotasi dideteksi dari inode file) dan mem-parse baris
+  baru dengan `LogParser.Accumulator`, bukan membaca + mem-parse seluruh file
+  tiap detik.
 - Pengaturan → **Salin log miner ke clipboard** menyalin 200 KB terakhir.
+- Worker default = model perangkat + 8 hex (32 bit) dari `ANDROID_ID`; worker
+  default lama yang hanya berisi model dimigrasikan otomatis ke format baru.
 
 Field **Threads** (kosong = auto) memaksa jumlah thread lewat `-t N`. Ini yang
 menyelamatkan perangkat yang kuota cgroup-nya tidak terbaca dari dalam app:

@@ -171,6 +171,11 @@ public final class Validate {
         return alnum;
     }
 
+    /**
+     * Validasi struktur literal IPv6 (bukan hanya karakter): menolak "::::",
+     * "1:::2", "1::2::3", grup > 4 hex, atau jumlah grup > 8. IPv4 di ujung
+     * (mis. ::ffff:1.2.3.4) dihitung 2 grup.
+     */
     private static boolean validIpv6(String h) {
         if (h.isEmpty() || h.length() > 45 || h.indexOf(':') < 0) return false;
         for (int i = 0; i < h.length(); i++) {
@@ -178,6 +183,54 @@ public final class Validate {
             boolean ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
                     || (c >= 'A' && c <= 'F') || c == ':' || c == '.';
             if (!ok) return false;
+        }
+        int dc = h.indexOf("::");
+        if (dc >= 0 && h.indexOf("::", dc + 1) >= 0) return false;
+        if (dc < 0) return countIpv6Groups(h, true) == 8;
+        String left = h.substring(0, dc);
+        String right = h.substring(dc + 2);
+        int leftGroups = left.isEmpty() ? 0 : countIpv6Groups(left, false);
+        if (leftGroups < 0) return false;
+        int rightGroups = right.isEmpty() ? 0 : countIpv6Groups(right, true);
+        if (rightGroups < 0) return false;
+        // "::" harus memadatkan minimal satu grup nol.
+        return leftGroups + rightGroups <= 7;
+    }
+
+    private static int countIpv6Groups(String s, boolean ipv4AllowedAtEnd) {
+        String[] parts = s.split(":", -1);
+        int groups = 0;
+        for (int i = 0; i < parts.length; i++) {
+            String g = parts[i];
+            if (g.isEmpty()) return -1;
+            boolean last = i == parts.length - 1;
+            if (g.indexOf('.') >= 0) {
+                if (!last || !ipv4AllowedAtEnd || !validIpv4(g)) return -1;
+                groups += 2;
+            } else {
+                if (g.length() > 4) return -1;
+                for (int j = 0; j < g.length(); j++) {
+                    char c = g.charAt(j);
+                    boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+                            || (c >= 'A' && c <= 'F');
+                    if (!hex) return -1;
+                }
+                groups++;
+            }
+        }
+        return groups;
+    }
+
+    private static boolean validIpv4(String s) {
+        String[] parts = s.split("\\.", -1);
+        if (parts.length != 4) return false;
+        for (String part : parts) {
+            if (part.isEmpty() || part.length() > 3) return false;
+            for (int i = 0; i < part.length(); i++) {
+                char c = part.charAt(i);
+                if (c < '0' || c > '9') return false;
+            }
+            if (Integer.parseInt(part) > 255) return false;
         }
         return true;
     }
