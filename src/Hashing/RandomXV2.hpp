@@ -5,7 +5,8 @@
 #include <memory>
 #include <string>
 
-// Backend PoW RandomX V2 untuk ConnectCoin (CONN).
+// Backend PoW RandomX V2 untuk ConnectCoin (CONN), Zycord (ZCD), Zecnero (ZMR),
+// dan RandomX v1 untuk Block Zero (BLOZ).
 //
 // "V2" bukan RandomX tevador standar: program VM 384 instruksi (bukan 256),
 // dataset 2 GiB — lihat external/randomx-v2 (vendor dari
@@ -39,12 +40,18 @@ public:
     // kanonik; itu yang dipakai Block Zero (algo "rx/blockzero"). Ukuran
     // dataset dan salt Argon2 sama di kedua mode, jadi satu library melayani
     // keduanya.
+    // Salt Argon2 opsional (salt=nullptr = salt bawaan library, "RandomX\x03").
+    // Zecnero memakai RandomX v2 yang sama tetapi dengan salt sendiri
+    // ("ZecneroRX\x01", 10 byte), jadi cache/dataset dibangun dengan salt itu.
+    // Salt hanya dipakai saat inisialisasi cache; dataset dan VM mengikuti.
     Context(const uint8_t key[32], bool fast, bool largePages, int initThreads,
-            bool v2 = true, bool thp = false);
+            bool v2 = true, bool thp = false, const uint8_t* salt = nullptr,
+            size_t saltLen = 0);
     // Varian umum: RandomX memakai key persis sepanjang keyLen byte (vektor
     // uji upstream memakai key 12 byte "test key 000", bukan 32 byte padded).
     Context(const uint8_t* key, size_t keyLen, bool fast, bool largePages,
-            int initThreads, bool v2 = true, bool thp = false);
+            int initThreads, bool v2 = true, bool thp = false,
+            const uint8_t* salt = nullptr, size_t saltLen = 0);
     ~Context();
 
     Context(const Context&) = delete;

@@ -39,7 +39,7 @@ satu-satunya bukti.
 `S` dan satu `R` tunggal adalah dua sisi race yang sama. Lonjakan `S` berarti
 job id berubah lebih cepat dari submit, bukan bukti miner rusak.
 
-## bloz / zcd
+## bloz / zcd / zmr
 
 Baris periodik backend (BLOZ, sejak PR #58):
 
@@ -56,8 +56,10 @@ HR <n> H/s | found <n> | OK <n> | ditolak <n>
 `found` bisa lebih besar dari `OK + ditolak` karena share untuk job yang
 sudah berganti dibuang **sebelum** submit. Ringkasan akhir
 (`hash … | found … | submit … | pool OK … ditolak …`) memakai counter yang
-sama. ZCD masih memakai baris lama `HR <n> H/s | found <n>`; segmen
-`OK`/`ditolak` periodik baru ada di BLOZ.
+sama. ZCD dan ZMR masih memakai baris lama `HR <n> H/s | found <n>`; segmen
+`OK`/`ditolak` periodik baru ada di BLOZ, tetapi ringkasan akhir ZMR juga
+mencetak `pool OK … ditolak …`. Balasan `keepalived` berstatus `KEEPALIVED`
+tidak dihitung accepted maupun rejected.
 
 ## Cara membaca hashrate
 

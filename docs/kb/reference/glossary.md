@@ -4,7 +4,7 @@
 
 | Istilah | Arti di repo ini |
 |---|---|
-| **algo** | Backend PoW yang dipilih `-a`: `randomy`, `conn`, `bloz`, `zcd` |
+| **algo** | Backend PoW yang dipilih `-a`: `randomy`, `conn`, `bloz`, `zcd`, `zmr` |
 | **backend** | Jalur kode yang menangani satu algo, termasuk pool/job/share-nya |
 | **share** | Kandidat hash yang lolos target pool dan dikirim sebagai bukti kerja |
 | **target** | Ambang numerik share; makin kecil makin sulit. Pool mengirim target, miner membandingkan digest |
@@ -23,8 +23,9 @@
 | **nonce offset** | Awal rentang nonce agar beberapa host tidak tumpang tindih |
 | **ETHPROXY** | Dialek stratum Ethereum (`eth_submitLogin`/`eth_getWork`/`eth_submitWork`) |
 | **stratum** | Protokol pool berbasis JSON line |
-| **XMRig dialect** | Dialek job/share yang dipakai pool BLOZ/ZCD (`rx/blockzero`, `rx/2`) |
-| **commitment** | `blake2b-256(blob‖digest)`; nilai yang dibandingkan target pada ZCD |
+| **XMRig dialect** | Dialek job/share yang dipakai pool BLOZ/ZCD/ZMR (`rx/blockzero`, `rx/2`, `rx/zecnero2`) |
+| **commitment** | `blake2b-256(blob‖digest)`; nilai yang dibandingkan target pada ZCD dan ZMR |
+| **salt Argon2** | String salt RandomX (`RandomX\x03` bawaan; `ZecneroRX\x01` untuk ZMR) — mengubah hash, hanya dipakai saat init cache |
 | **RPATH `$ORIGIN`** | Biner mencari `libsyscache.so` di direktorinya sendiri |
 | **hidepid** | Opsi mount `/proc` yang menyembunyikan proses user lain |
 | **self-defense** | Build `ENABLE_SELF_DEFENSE=ON`: anti-debug, scrub env, redaksi wallet |

@@ -130,6 +130,29 @@ extern "C" {
 	void randomx_init_cache(randomx_cache *cache, const void *key, size_t keySize) {
 		assert(cache != nullptr);
 		assert(keySize == 0 || key != nullptr);
+		if (!cache->argonSalt.empty()) {
+			cache->argonSalt.clear();
+			cache->cacheKey.clear();
+		}
+		std::string cacheKey;
+		cacheKey.assign((const char *)key, keySize);
+		if (cache->cacheKey != cacheKey || !cache->isInitialized()) {
+			cache->initialize(cache, key, keySize);
+			cache->cacheKey = cacheKey;
+		}
+	}
+
+	void randomx_init_cache_with_salt(randomx_cache *cache, const void *key, size_t keySize,
+		const void *salt, size_t saltSize) {
+		assert(cache != nullptr);
+		assert(keySize == 0 || key != nullptr);
+		assert(salt != nullptr);
+		assert(saltSize >= 8);
+		const std::string saltStr((const char *)salt, saltSize);
+		if (cache->argonSalt != saltStr) {
+			cache->argonSalt = saltStr;
+			cache->cacheKey.clear();
+		}
 		std::string cacheKey;
 		cacheKey.assign((const char *)key, keySize);
 		if (cache->cacheKey != cacheKey || !cache->isInitialized()) {

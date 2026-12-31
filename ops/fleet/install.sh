@@ -63,9 +63,9 @@ Konfigurasi miner:
   --wallet-file FILE    baca alamat reward dari baris pertama FILE (0600) —
                         dipakai wizard supaya wallet tidak tampil di ps
   --worker NAMA         nama worker (default: hostname)
-  --algo ALGO           backend: randomy | conn | bloz | zcd (default: conn)
+  --algo ALGO           backend: randomy | conn | bloz | zcd | zmr (default: conn)
   --pool HOST:PORT      pool backend (default per algo: conn 17194,
-                        bloz 7170, zcd 17197 di rplant; randomy wajib
+                        bloz 7170, zcd 17197, zmr 7135 di rplant; randomy wajib
                         ditulis karena pool XCB tidak menentu)
   --threads N           jumlah thread (default: nproc)
 
@@ -126,15 +126,15 @@ if [ -n "$WALLET_FILE" ]; then
 fi
 
 case "$ALGO" in
-    randomy|conn|bloz|zcd) ;;
-    *) die "--algo tidak dikenal: $ALGO (pilihan: randomy, conn, bloz, zcd)" ;;
+    randomy|conn|bloz|zcd|zmr) ;;
+    *) die "--algo tidak dikenal: $ALGO (pilihan: randomy, conn, bloz, zcd, zmr)" ;;
 esac
 
 # Sizing hugepages per algo — SATU sumber aturan untuk installer, setup2.sh,
 # dan preview wizard (dipanggil lewat --print-hugepages). Jangan duplikasi
 # angka ini di skrip lain supaya preview dan installer tidak bisa berbeda.
 # Angka pool: randomy full 288 halaman (dataset 264 + cache 256 MB = 520 MB ->
-# 260 halaman, spec 288), bloz/conn/zcd full 1200 (dataset 2080 + cache
+# 260 halaman, spec 288), bloz/conn/zcd/zmr full 1200 (dataset 2080 + cache
 # 256 MB), light 128 (cache 256 MB), none 0. Tier: full -> light -> none.
 # Syarat tier full: miner HARUS benar-benar memilih mode full setelah pool
 # dibentuk — usable setelah reservasi >= dataset+cache+256MB (ambang
@@ -193,7 +193,7 @@ hugepages_for() {
     elif [ "$_hp_usable_none" -ge "$_hp_need" ]; then
         # Miner akan mode FULL tapi pool hugepage penuh tidak muat. Hugepages
         # mode full bersifat ALL-OR-NOTHING (miner butuh dataset+cache —
-        # 2336MB untuk bloz/conn/zcd — atau tidak sama sekali), jadi 128
+        # 2336MB untuk bloz/conn/zcd/zmr — atau tidak sama sekali), jadi 128
         # halaman tidak menghasilkan apa-apa dan hanya membuang RAM. Minta 0:
         # dataset jatuh ke page 4K dengan seluruh RAM tersedia. (Kasus host
         # ~4 GB: live-test 2026-12-06 memasang 128 halaman yang tidak dipakai.)
@@ -281,6 +281,7 @@ if [ -z "$POOL" ]; then
         conn) POOL="eu.rplant.xyz:17194" ;;
         bloz) POOL="eu.rplant.xyz:7170" ;;
         zcd)  POOL="randomx.rplant.xyz:17197" ;;
+        zmr)  POOL="stratum-eu.rplant.xyz:7135" ;;
         randomy) die "--algo randomy butuh --pool HOST:PORT (tidak ada default)" ;;
     esac
 fi
@@ -437,7 +438,7 @@ EFF_ALGO=$ALGO
 if [ -z "$WALLET" ] && [ -f "$CONF" ]; then
     _cfg_algo=$(sed -n 's/^[[:space:]]*ALGO[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$CONF" | tail -n 1)
     case "$_cfg_algo" in
-        randomy|conn|bloz|zcd)
+        randomy|conn|bloz|zcd|zmr)
             EFF_ALGO=$_cfg_algo
             [ "$EFF_ALGO" = "$ALGO" ] || log "algo dari ${CONF}: ${EFF_ALGO} (dipakai untuk sizing hugepages)" ;;
     esac
@@ -564,7 +565,7 @@ if [ -n "$WALLET" ]; then
             umask 077
             cat > "$CONF" <<EOF
 ALGO=${ALGO}
-# POOL dipakai backend randomy/bloz/zcd (Config butuh POOL + WALLET untuk
+# POOL dipakai backend randomy/bloz/zcd/zmr (Config butuh POOL + WALLET untuk
 # membentuk pool); CONN_POOL tetap ditulis untuk algo conn dan unit lama.
 POOL=${POOL}
 CONN_POOL=${POOL}

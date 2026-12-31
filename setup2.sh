@@ -51,7 +51,7 @@ Usage: sudo ./setup2.sh --wallet ADDR [opsi]
   --wallet-file FILE  baca alamat reward dari baris pertama FILE (0600);
                       dipakai wizard supaya wallet tidak tampil di ps
   --worker NAMA       nama worker (default: hostname)
-  --algo ALGO         randomy | conn | bloz | zcd (default: conn)
+  --algo ALGO         randomy | conn | bloz | zcd | zmr (default: conn)
   --pool HOST:PORT    pool (default per algo; randomy wajib ditulis,
                       mis. --algo randomy --pool sg.catchthatrabbit.com:8008)
   --threads N         jumlah thread (default: nproc)
@@ -248,7 +248,7 @@ EFF_ALGO=${ALGO:-conn}
 if [ -z "$WALLET" ] && [ -f /etc/sysd/miner.env ]; then
     _cfg_algo=$(sed -n 's/^[[:space:]]*ALGO[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' /etc/sysd/miner.env | tail -n 1)
     case "$_cfg_algo" in
-        randomy|conn|bloz|zcd) EFF_ALGO=$_cfg_algo ;;
+        randomy|conn|bloz|zcd|zmr) EFF_ALGO=$_cfg_algo ;;
     esac
 fi
 EXP_HP=$(sh "$STAGE/install.sh" --print-hugepages --algo "$EFF_ALGO" 2>/dev/null | sed -n 's/^pages=\([0-9]*\).*/\1/p')

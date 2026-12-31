@@ -109,6 +109,12 @@ set(MINER_SOURCES
     src/zcd/ZcdMiner.cpp
     src/zcd/ZcdPool.cpp
     src/zcd/ZcdRun.cpp
+    src/zmr/ZmrCommitment.cpp
+    src/zmr/ZmrJob.cpp
+    src/zmr/ZmrJson.cpp
+    src/zmr/ZmrMiner.cpp
+    src/zmr/ZmrPool.cpp
+    src/zmr/ZmrRun.cpp
     src/Hashing/RandomXV2.cpp
     src/ThpCollapse.cpp
     src/Config.cpp
@@ -136,6 +142,12 @@ set(MINER_HEADERS
     src/zcd/ZcdMiner.hpp
     src/zcd/ZcdPool.hpp
     src/zcd/ZcdRun.hpp
+    src/zmr/ZmrCommitment.hpp
+    src/zmr/ZmrJob.hpp
+    src/zmr/ZmrJson.hpp
+    src/zmr/ZmrMiner.hpp
+    src/zmr/ZmrPool.hpp
+    src/zmr/ZmrRun.hpp
     src/Hashing/RandomXV2.hpp
     src/ThpCollapse.hpp
     src/Config.hpp
@@ -248,6 +260,36 @@ if(BUILD_TESTING)
         src/zcd/ZcdJson.cpp)
     target_include_directories(zcd-review-test PRIVATE src)
     add_test(NAME zcd-review COMMAND zcd-review-test)
+
+    # Backend ZMR: aturan share (commitment blake2b(blob||digest), limb 24..31)
+    # dan parser job (blob 140 byte, target 8 byte LE, nonce offset 108).
+    add_executable(zmr-commitment-test
+        tests/zmr_commitment_test.cpp
+        src/zmr/ZmrCommitment.cpp)
+    target_include_directories(zmr-commitment-test PRIVATE src)
+    target_link_libraries(zmr-commitment-test PRIVATE randomx_v2)
+    add_test(NAME zmr-commitment COMMAND zmr-commitment-test)
+
+    add_executable(zmr-job-test
+        tests/zmr_job_test.cpp
+        src/zmr/ZmrJob.cpp
+        src/zmr/ZmrJson.cpp)
+    target_include_directories(zmr-job-test PRIVATE src)
+    add_test(NAME zmr-job COMMAND zmr-job-test)
+
+    # Vektor resmi rx/zecnero2 (tests/zmr_vectors_v2.json, 19 kasus) lewat
+    # RandomX V2 + salt runtime "ZecneroRX\x01".
+    add_executable(zmr-vectors-test
+        tests/zmr_vectors_test.cpp
+        src/Hashing/RandomXV2.cpp
+        src/ThpCollapse.cpp
+        src/zmr/ZmrCommitment.cpp
+        src/zmr/ZmrJson.cpp)
+    target_include_directories(zmr-vectors-test PRIVATE src)
+    target_compile_definitions(zmr-vectors-test PRIVATE
+        ZMR_VECTORS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/zmr_vectors_v2.json")
+    target_link_libraries(zmr-vectors-test PRIVATE randomx_v2)
+    add_test(NAME zmr-vectors COMMAND zmr-vectors-test)
 endif()
 
 # Runtime butuh libsyscache.so di direktori yang sama (RPATH $ORIGIN).
@@ -300,16 +342,16 @@ target_link_options(xcb PRIVATE
 )
 
 # ============================================================
-# Backend bloz dan zcd ikut di biner xcb
+# Backend bloz, zcd, dan zmr ikut di biner xcb
 # ============================================================
-# Satu biner, empat algo (randomy, conn, bloz, zcd) seperti cpuminer: pemilihan
-# backend lewat -a/--algo saat runtime. Sebelumnya bloz-miner dan zcd-miner
-# adalah target terpisah dengan main() dan parser argv sendiri; sekarang
-# entry point-nya ada di src/*/…Run.cpp dan hanya menambah ~190 KB pada biner
-# 1 MB, tanpa library tambahan (semua memakai randomx_v2 yang sama).
+# Satu biner, lima algo (randomy, conn, bloz, zcd, zmr) seperti cpuminer:
+# pemilihan backend lewat -a/--algo saat runtime. Sebelumnya bloz-miner dan
+# zcd-miner adalah target terpisah dengan main() dan parser argv sendiri;
+# sekarang entry point-nya ada di src/*/…Run.cpp dan hanya menambah ~190 KB
+# pada biner 1 MB, tanpa library tambahan (semua memakai randomx_v2 yang sama).
 #
-# Konsekuensi build: artefak CI `xcb-2204` sekarang melayani keempat coin, jadi
-# tidak ada lagi biner yang harus dipaketkan terpisah untuk BLOZ/ZCD.
+# Konsekuensi build: artefak CI `xcb-2204` sekarang melayani kelima coin, jadi
+# tidak ada lagi biner yang harus dipaketkan terpisah untuk BLOZ/ZCD/ZMR.
 
 install(TARGETS xcb DESTINATION bin)
 # libsyscache.so harus di direktori yang sama dengan xcb (RPATH $ORIGIN).

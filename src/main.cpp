@@ -7,6 +7,7 @@
 #include "Hashing/RandomXV2.hpp"
 #include "bloz/BlozRun.hpp"
 #include "zcd/ZcdRun.hpp"
+#include "zmr/ZmrRun.hpp"
 
 #ifdef XCB_SELF_DEFENSE
 #include "SelfDefense.hpp"
@@ -35,9 +36,9 @@ extern "C" void signal_handler(int sig) {
 #endif
 
 static std::string versionLine() {
-    // Satu biner, empat backend (seperti cpuminer): algo dipilih saat runtime
+    // Satu biner, lima backend (seperti cpuminer): algo dipilih saat runtime
     // lewat -a/--algo, bukan lewat nama biner.
-    return std::string("xcb ") + XCB_VERSION + " (randomy, conn, bloz, zcd; " +
+    return std::string("xcb ") + XCB_VERSION + " (randomy, conn, bloz, zcd, zmr; " +
            XCB_GIT_COMMIT + ")";
 }
 
@@ -163,6 +164,11 @@ static int runSelftest() {
         ok &= pass;
         lg::info("selftest", std::string("backend zcd ") + (pass ? ": OK" : ": FAIL"));
     }
+    {
+        const bool pass = zmr::selftest();
+        ok &= pass;
+        lg::info("selftest", std::string("backend zmr ") + (pass ? ": OK" : ": FAIL"));
+    }
 
     // 40-byte specialized path must agree with the generic path AND the
     // OpenSSL vector above.
@@ -255,11 +261,11 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
-    // --- Backend bloz / zcd: pool stratum sendiri, bukan StratumClient ---
-    // Keduanya dulu biner terpisah (bloz-miner, zcd-miner). Sekarang satu
-    // biner seperti cpuminer: `-a bloz` / `-a zcd` memilih backend, Config
-    // membaca wallet/pool/thread yang sama.
-    if (cfg.algo == "bloz" || cfg.algo == "zcd") {
+    // --- Backend bloz / zcd / zmr: pool stratum sendiri, bukan StratumClient ---
+    // Ketiganya dulu biner terpisah (bloz-miner, zcd-miner). Sekarang satu
+    // biner seperti cpuminer: `-a bloz` / `-a zcd` / `-a zmr` memilih backend,
+    // Config membaca wallet/pool/thread yang sama.
+    if (cfg.algo == "bloz" || cfg.algo == "zcd" || cfg.algo == "zmr") {
         // --benchmark hanya ada di jalur Miner (randomy). Backend ini butuh
         // pool, jadi tolak dengan pesan jelas alih-alih "tidak ada pool".
         if (cfg.benchmarkNonces > 0) {
@@ -267,7 +273,9 @@ int main(int argc, char* argv[]) {
                                   " (backend pool-only)");
             return 2;
         }
-        return cfg.algo == "bloz" ? bloz::run(cfg, g_running) : zcd::run(cfg, g_running);
+        if (cfg.algo == "bloz") return bloz::run(cfg, g_running);
+        if (cfg.algo == "zcd") return zcd::run(cfg, g_running);
+        return zmr::run(cfg, g_running);
     }
 
     lg::info("main", std::string("build ") + XCB_GIT_COMMIT);

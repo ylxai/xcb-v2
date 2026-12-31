@@ -59,14 +59,23 @@ rxv2_flags baseFlags(bool v2) {
     return f;
 }
 
+void initCache(randomx_cache* cache, const uint8_t* key, size_t keyLen, const uint8_t* salt,
+               size_t saltLen) {
+    if (salt != nullptr && saltLen > 0) {
+        randomx_init_cache_with_salt(cache, key, keyLen, salt, saltLen);
+    } else {
+        randomx_init_cache(cache, key, keyLen);
+    }
+}
+
 }  // namespace
 
 Context::Context(const uint8_t key[32], bool fast, bool largePages, int initThreads, bool v2,
-                 bool thp)
-    : Context(key, 32, fast, largePages, initThreads, v2, thp) {}
+                 bool thp, const uint8_t* salt, size_t saltLen)
+    : Context(key, 32, fast, largePages, initThreads, v2, thp, salt, saltLen) {}
 
 Context::Context(const uint8_t* key, size_t keyLen, bool fast, bool largePages, int initThreads,
-                 bool v2, bool thp)
+                 bool v2, bool thp, const uint8_t* salt, size_t saltLen)
     : m_v2(v2) {
     const rxv2_flags base = baseFlags(m_v2);
     rxv2_flags allocFlags = base;
@@ -79,7 +88,7 @@ Context::Context(const uint8_t* key, size_t keyLen, bool fast, bool largePages, 
             m_error = "alokasi cache gagal";
             return;
         }
-        randomx_init_cache(static_cast<randomx_cache*>(m_cache), key, keyLen);
+        initCache(static_cast<randomx_cache*>(m_cache), key, keyLen, salt, saltLen);
 
         m_dataset = randomx_alloc_dataset(allocFlags);
         m_largePages = (m_dataset != nullptr) && largePages;
@@ -133,7 +142,7 @@ Context::Context(const uint8_t* key, size_t keyLen, bool fast, bool largePages, 
         m_error = "alokasi cache gagal";
         return;
     }
-    randomx_init_cache(static_cast<randomx_cache*>(m_cache), key, keyLen);
+    initCache(static_cast<randomx_cache*>(m_cache), key, keyLen, salt, saltLen);
     m_fast = false;
     m_ok = true;
 }

@@ -1,6 +1,6 @@
 # Runtime — thread, job, submit, statistik
 
-> Status: current · Diperbarui: 2026-12-01 · Basis: `main` `00ae3f0`
+> Status: current · Diperbarui: 2026-12-31 · Basis: branch `feat/zmr-backend`
 
 ## Urutan startup
 
@@ -13,8 +13,8 @@
 5. Loop job berjalan sampai SIGINT/SIGTERM.
 
 `--selftest` berjalan tanpa pool. `--benchmark` hanya berlaku untuk
-`randomy`; `-a bloz`/`-a zcd` menolaknya, dan `-a conn` mengabaikannya lalu
-tetap memulai backend (RPC/pool). Jangan memakai `-a conn --benchmark`
+`randomy`; `-a bloz`/`-a zcd`/`-a zmr` menolaknya, dan `-a conn` mengabaikannya
+lalu tetap memulai backend (RPC/pool). Jangan memakai `-a conn --benchmark`
 sebagai tes offline.
 
 ## Model thread per backend
@@ -25,6 +25,7 @@ sebagai tes offline.
 | conn | N worker, engine per seed | `--nonce-offset` + counter | langsung ke `ConnPool`/`ConnRpc` |
 | bloz | N worker, batch 16 nonce | counter atomik per `Work` | langsung ke `BlozPool` |
 | zcd | N worker | counter atomik per `Work` | langsung ke `ZcdPool` |
+| zmr | N worker | counter atomik per `Work` | langsung ke `ZmrPool` |
 
 ### randomy
 
@@ -58,9 +59,18 @@ setiap nonce. Pemeriksaan pergantian job dilakukan tiap 64 hash agar dua
 atomic load per hash tidak memotong hashrate. Kandidat yang lolos target
 langsung disubmit; share dari generasi job lama dibuang.
 
+### zmr
+
+Sama dengan ZCD (satu hash per nonce, commitment dihitung tiap nonce, cek
+generasi job tiap 64 hash), tetapi blob 140 byte dengan nonce `uint32` LE di
+offset 108 dan engine RandomX v2 memakai salt Argon2 `"ZecneroRX\x01"`.
+Seed (`seed_hash`) berganti tiap 2.048 blok; engine lama dilepas sebelum
+dataset baru dialokasikan, sama seperti CONN. Pool dengan ekstensi
+`keepalive` dikirimi `keepalived` tiap 60 detik tanpa trafik.
+
 ## Statistik dan log
 
-- `randomy`: baris periodik tiap 5 detik; `conn`/`bloz`/`zcd`: tiap 10 detik.
+- `randomy`: baris periodik tiap 5 detik; `conn`/`bloz`/`zcd`/`zmr`: tiap 10 detik.
 - Tabel detail `randomy` tiap 60 detik.
 - `LOG_FORMAT=json` menghasilkan satu objek JSON per baris untuk monitoring.
 - `LOG_LEVEL=debug|info|warn|error` (default `info`).
@@ -78,7 +88,7 @@ Arti angka `A/R/W/S/found` ada di
 
 - RandomY: dataset 264 MB (256 MiB + 8 MiB); puncak RSS saat init ~524 MB
   karena dataset dan cache hidup bersamaan, lalu turun ke ~266 MB.
-- RandomX V2 (conn/bloz/zcd): dataset ~2 GiB per proses.
+- RandomX V2 (conn/bloz/zcd/zmr): dataset ~2 GiB per proses.
 - Hugepages 2 MB dipesan lewat `vm.nr_hugepages=1200` (2,4 GB). RandomX
   memilih hugepages atau page 4K saat seed berubah; page 4K kehilangan
   sekitar 20–30% hashrate. Restart miner memulihkan hugepages.

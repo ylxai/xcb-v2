@@ -14,6 +14,7 @@
 #define randomx_get_flags rxv2_randomx_get_flags
 #define randomx_alloc_cache rxv2_randomx_alloc_cache
 #define randomx_init_cache rxv2_randomx_init_cache
+#define randomx_init_cache_with_salt rxv2_randomx_init_cache_with_salt
 #define randomx_get_cache_memory rxv2_randomx_get_cache_memory
 #define randomx_release_cache rxv2_randomx_release_cache
 #define randomx_alloc_dataset rxv2_randomx_alloc_dataset

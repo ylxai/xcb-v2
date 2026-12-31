@@ -77,8 +77,12 @@ namespace randomx {
 		context.outlen = 0;
 		context.pwd = CONST_CAST(uint8_t *)key;
 		context.pwdlen = (uint32_t)keySize;
-		context.salt = CONST_CAST(uint8_t *)RANDOMX_ARGON_SALT;
-		context.saltlen = (uint32_t)randomx::ArgonSaltSize;
+		context.salt = CONST_CAST(uint8_t *)(cache->argonSalt.empty()
+			? RANDOMX_ARGON_SALT
+			: cache->argonSalt.data());
+		context.saltlen = (uint32_t)(cache->argonSalt.empty()
+			? (size_t)randomx::ArgonSaltSize
+			: cache->argonSalt.size());
 		context.secret = NULL;
 		context.secretlen = 0;
 		context.ad = NULL;

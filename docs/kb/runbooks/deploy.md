@@ -38,7 +38,7 @@ coin, pakai [coin-switch.md](coin-switch.md).
    - `systemctl is-active syscached` = `active`
    - satu proses `sysd`, PPID 1, `MainPID` cocok
    - journal: login pool + `Dataset siap` (randomy: `Dataset siap dalam Xs`;
-     conn/bloz/zcd: `Dataset siap (FAST|LIGHT)`)
+     conn/bloz/zcd/zmr: `Dataset siap (FAST|LIGHT)`)
    - share pertama diterima pool (bisa beberapa menit pada target awal yang
      keras)
    - tidak ada `submit pool gagal` berulang

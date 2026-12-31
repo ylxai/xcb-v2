@@ -67,7 +67,7 @@ rollback manual mungkin perlu dijalankan.
 - [ ] satu proses `sysd`, PPID 1, `MainPID` cocok
 - [ ] `--version` melaporkan commit yang diharapkan
 - [ ] journal: login pool + `Dataset siap` (randomy: `Dataset siap dalam Xs`;
-      conn/bloz/zcd: `Dataset siap (FAST|LIGHT)`)
+      conn/bloz/zcd/zmr: `Dataset siap (FAST|LIGHT)`)
 - [ ] share diterima pool dalam jendela yang wajar
 - [ ] `NRestarts` tidak naik
 

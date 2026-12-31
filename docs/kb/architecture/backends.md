@@ -1,8 +1,8 @@
 # Backend dan aturan share
 
-> Status: current · Diperbarui: 2026-12-01 · Basis: `main` `00ae3f0`
+> Status: current · Diperbarui: 2026-12-31 · Basis: branch `feat/zmr-backend`
 
-Empat backend berbagi satu biner, tetapi protokol, bentuk job, dan aturan
+Lima backend berbagi satu biner, tetapi protokol, bentuk job, dan aturan
 share-nya berbeda. Kesalahan paling mahal di repo ini adalah memakai aturan
 share backend lain: share akan ditolak tanpa error yang jelas.
 
@@ -12,6 +12,7 @@ share backend lain: share akan ditolak tanpa error yang jelas.
 | `conn` | RandomX V2 (VM 384 instruksi) | ~2 GiB | stratum TLS | digest vs target dari template |
 | `bloz` | RandomX v1 (program 256 instruksi) atas header 80 B | ~2 GiB | XMRig `rx/blockzero`, plain | `digest[24..31]` LE `<` target |
 | `zcd` | RandomX V2 | ~2 GiB | XMRig `rx/2`, TLS | `blake2b-256(blob‖digest)[24..31]` LE `<` target |
+| `zmr` | RandomX V2 + salt `ZecneroRX\x01` atas header 140 B | ~2 GiB | XMRig `rx/zecnero2`, plain | `blake2b-256(blob‖digest)[24..31]` LE `<` target |
 
 ## randomy — Core Coin
 
@@ -87,13 +88,35 @@ Aturan share dikunci selftest backend (`BlozRun`); parser job diuji
 - Pool default `randomx.rplant.xyz:17197`, TLS default; `--plain` mematikan.
 - Aturan ini dikunci `tests/zcd_commitment_test.cpp`.
 
+## zmr — Zecnero
+
+- Job `rx/zecnero2`: blob 140 byte (header Zecnero — version 4, prevhash 32,
+  merkle 32, hashBlockCommitments 32, time 4, bits 4, nonce 32), target 8
+  byte LE. Nonce miner `uint32` LE ada di offset 108..111; byte 112..139
+  extra nonce pool. `seed_hash` 64 hex = key RandomX epoch.
+- Hash = RandomX **v2** (program 384) dengan salt Argon2 runtime
+  `"ZecneroRX\x01"` (10 byte). Salt bawaan library `"RandomX\x03"`
+  menghasilkan hash berbeda dan semua share ditolak. Salt hanya dipakai saat
+  inisialisasi cache; dataset/VM mengikuti.
+- Aturan share sama dengan ZCD: `commitment = blake2b-256(blob ‖ digest)`,
+  byte 24..31 commitment dibaca LE dan dibandingkan ketat `< target`.
+  Field submit: `result` = commitment, `commitment` = digest mentah.
+- Keepalive: bila balasan login mengiklankan ekstensi `keepalive`, miner
+  mengirim `keepalived` tiap 60 detik tanpa trafik; balasan berstatus
+  `KEEPALIVED` tidak dihitung accepted/rejected.
+- Algo lain (`rx/2`, `rx/0`) ditolak parser, bukan diterima lalu gagal submit.
+- Pool default `stratum-eu.rplant.xyz:7135`, plain; `--tls` untuk `:17135`.
+  Key berganti tiap 2.048 blok (~42,7 jam), memicu rebuild dataset ~2 GiB.
+- Aturan ini dikunci `tests/zmr_commitment_test.cpp`, `tests/zmr_job_test.cpp`,
+  dan 19 vektor resmi `tests/zmr_vectors_v2.json` (`tests/zmr_vectors_test.cpp`).
+
 ## Ringkasan counter di log
 
 | Backend | Baris periodik | Arti |
 |---|---|---|
 | randomy | 5 detik, `HR … | A n R n W n | diff …` | `A` accepted, `R` rejected, `W` wasted |
 | conn | 10 detik, `A n R n S n` | `S` = drop lokal karena job stale |
-| bloz/zcd | 10 detik, `hash n | found n` | tidak ada segmen A/R di baris periodik |
+| bloz/zcd/zmr | 10 detik, `hash n | found n` | tidak ada segmen A/R di baris periodik |
 
 Detail dan cara membaca angka ada di
 [reference/log-counters.md](../reference/log-counters.md).

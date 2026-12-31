@@ -58,7 +58,7 @@ Desain yang sudah ada di `main` tetapi belum dipasang di fleet:
 ## Hugepages dan hidepid
 
 - Installer menulis `vm.nr_hugepages` **sesuai algo** (randomy 288,
-  bloz/conn/zcd 1200, light 128 — lihat `install.sh --print-hugepages`) dan
+  bloz/conn/zcd/zmr 1200, light 128 — lihat `install.sh --print-hugepages`) dan
   `vm.max_map_count=262144`, lalu menerapkannya **langsung** dengan
   `sysctl -w` (bukan `sysctl --system` yang bisa abort di key milik image;
   kegagalan hanya peringatan, miner lanjut di page 4K). Bila sizing memilih

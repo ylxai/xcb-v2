@@ -29,7 +29,7 @@ Di host fleet, config tidak memakai `pool.cfg`: systemd membaca
 
 | Variable | Default | Arti |
 |---|---|---|
-| `ALGO` | `randomy` | `randomy` / `conn` / `bloz` / `zcd` (alias diterima) |
+| `ALGO` | `randomy` | `randomy` / `conn` / `bloz` / `zcd` / `zmr` (alias diterima) |
 | `WALLET` | — | alamat reward; wajib untuk pool |
 | `POOL` | — (port 8008) | `host:port` pool; host wajib untuk mode pool |
 | `WORKER` | `worker` | nama worker; `auto` = hostname yang dibersihkan |
@@ -47,8 +47,8 @@ Di host fleet, config tidak memakai `pool.cfg`: systemd membaca
 
 | Variable | Berlaku | Arti |
 |---|---|---|
-| `POOL_TLS` | bloz/zcd | paksa TLS |
-| `POOL_PLAIN` | bloz/zcd | paksa non-TLS |
+| `POOL_TLS` | bloz/zcd/zmr | paksa TLS |
+| `POOL_PLAIN` | bloz/zcd/zmr | paksa non-TLS |
 | `CONN_POOL` | conn | alias pool CONN (ditulis installer bersama `POOL`) |
 | `CONN_ADDRESS` | conn | alamat reward CONN (legacy) |
 | `CONN_RPC` | conn | URL `connectcoind` untuk solo |
@@ -89,7 +89,7 @@ Berlaku juga untuk `-u wallet.auto`.
 | `--conn-cookie PATH` | cookie RPC |
 | `--address` / `--conn-address` | alamat reward CONN |
 | `--nonce-offset N` | offset nonce CONN |
-| `--tls` / `--plain` | paksa transport bloz/zcd |
+| `--tls` / `--plain` | paksa transport bloz/zcd/zmr |
 | `--thp=auto\|off` | collapse dataset ke THP bila hugepages tidak terpakai (default `off`; `auto` di Android) |
 
 `--thp=auto` meminta kernel meng-collapse dataset ke transparent hugepages
