@@ -1,6 +1,9 @@
 # ADR 0002 — Satu biner, empat backend
 
 > Status: accepted · Tanggal: 2026-11-22 · Dikonfirmasi: 2026-12-01
+>
+> Catatan 2026-12-31: backend kelima `zmr` (Zecnero) menyusul dengan pola yang
+> sama (`src/zmr/ZmrRun.cpp`, `-a zmr`); keputusan "satu biner" tidak berubah.
 
 ## Konteks
 

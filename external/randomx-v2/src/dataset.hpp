@@ -52,6 +52,9 @@ struct randomx_cache {
 	randomx::SuperscalarProgramList programs;
 	std::vector<uint64_t> reciprocalCache;
 	std::string cacheKey;
+	// xcb-v2: salt Argon2 runtime (kosong = RANDOMX_ARGON_SALT bawaan).
+	// Dipakai backend ZMR yang memakai RandomX v2 dengan salt Zecnero.
+	std::string argonSalt;
 	randomx_argon2_impl* argonImpl;
 
 	bool isInitialized() {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# deploy.sh — deploy miner sysd (xcb empat algo) ke fleet: checksum, backup,
+# deploy.sh — deploy miner sysd (xcb lima algo) ke fleet: checksum, backup,
 # rollback, canary.
 #
 #   ./deploy.sh --from-ci                 # artefak 22.04 dari CI run main terakhir
@@ -47,7 +47,7 @@ die() { log "FATAL: $*" >&2; exit 1; }
 
 usage() {
     cat <<'EOF'
-deploy.sh — deploy miner sysd (xcb empat algo) ke fleet.
+deploy.sh — deploy miner sysd (xcb lima algo) ke fleet.
 
 Opsi:
   --from DIR        direktori berisi xcb + libsyscache.so (default: build/)

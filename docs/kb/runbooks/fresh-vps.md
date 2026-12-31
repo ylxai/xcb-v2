@@ -26,7 +26,8 @@ dengan `-DENABLE_SELF_DEFENSE=ON` → selftest + gate marker → `setup2.sh`
 (instal + assert + verifikasi). Tidak ada perubahan host sebelum konfirmasi;
 `--dry-run` mencetak rencana tanpa menyentuh apa pun (contoh/uji memakai
 `--algo randomy`). Wallet divalidasi (base58 `B…` / bech32 `bz1…` dengan
-checksum Base58Check dan BIP-173/350 per versi witness) dan diteruskan ke
+checksum Base58Check dan BIP-173/350 per versi witness; unified address
+`nu1…` dengan checksum bech32m) dan diteruskan ke
 installer lewat file 0600 — tidak pernah lewat argv. Rollback satu perintah:
 `/usr/local/sbin/sysd-apply rollback` (upgrade) atau `... uninstall` (host
 baru).
@@ -64,7 +65,7 @@ systemd-detect-virt                                   # kvm/none = bisa systemd
 
 **Memori (randomy).** Full mode butuh ~776 MB usable (dataset 264 MB + cache
 256 MB + overhead 256 MB); light mode ~256 MB. `install.sh` meminta hugepage
-sesuai algo (randomy 288 halaman, bloz/conn/zcd 1200, light 128) dengan plafon
+sesuai algo (randomy 288 halaman, bloz/conn/zcd/zmr 1200, light 128) dengan plafon
 RAM bebas — lihat angkanya lewat `./install.sh --print-hugepages --algo <a>`.
 Host yang RAM-nya tidak cukup jatuh ke tier berikutnya (full → light → tanpa
 hugepage) dan miner tetap jalan di page 4K, 20–30% lebih lambat. Perhatikan:
@@ -102,7 +103,7 @@ Kedua file harus ada; `libsyscache.so` disalin ke samping binary (RPATH
 
 ```sh
 ./build/xcb --selftest     # RESULT: PASS
-./build/xcb --version      # menyebut randomy, conn, bloz, zcd
+./build/xcb --version      # menyebut randomy, conn, bloz, zcd, zmr
 ```
 
 ### 5. Staging — langkah yang paling sering terlewat
@@ -189,7 +190,7 @@ Urutan baris yang sehat untuk `--algo randomy`:
 ```
 
 Di randomy, `Dataset siap` **tidak** menyebut page mode — bentuk
-`Dataset siap (FAST, hugepages)` milik conn/bloz/zcd. Page mode randomy terlihat
+`Dataset siap (FAST, hugepages)` milik conn/bloz/zcd/zmr. Page mode randomy terlihat
 dari `LARGE_PAGES=1` di baris `flags:` dan tidak adanya peringatan
 `alloc failed with large pages`. `LARGE_PAGES=0` atau peringatan itu = jatuh ke
 page 4K: jalan, tapi 20–30% lebih lambat. Cek `grep HugePages /proc/meminfo`.

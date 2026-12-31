@@ -21,7 +21,7 @@ dan sempat basi. `docs/kb/` adalah satu tempat yang:
 
 | Dokumen | Isi |
 |---|---|
-| [architecture/overview.md](architecture/overview.md) | Satu biner empat backend, peta modul, batas komponen |
+| [architecture/overview.md](architecture/overview.md) | Satu biner lima backend, peta modul, batas komponen |
 | [architecture/backends.md](architecture/backends.md) | Protokol, bentuk job, aturan share per algo |
 | [architecture/runtime.md](architecture/runtime.md) | Thread, job, submitter, statistik, page mode |
 | [operations/fleet.md](operations/fleet.md) | Inventory, deploy, coin switch, monitoring, verifikasi pool |

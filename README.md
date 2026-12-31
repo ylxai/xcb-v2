@@ -1,9 +1,9 @@
-# xcb — Miner XCB (RandomY) + ConnectCoin (CONN / RandomX V2) + Zycord (ZCD)
+# xcb — Miner XCB (RandomY) + ConnectCoin (CONN / RandomX V2) + Zycord (ZCD) + Zecnero (ZMR)
 
 [![CI](https://github.com/ylxai/xcb-v2/actions/workflows/ci.yml/badge.svg)](https://github.com/ylxai/xcb-v2/actions/workflows/ci.yml)
 
 Miner C++ pribadi untuk **Core Coin (XCB)** menggunakan algoritma **RandomY** (fork RandomX v1.2.1),
-plus backend **ConnectCoin (CONN)** dan **Zycord (ZCD)** dengan RandomX V2. Dibangun dari nol —
+plus backend **ConnectCoin (CONN)**, **Zycord (ZCD)**, dan **Zecnero (ZMR)** dengan RandomX V2. Dibangun dari nol —
 **zero dev fee**, dependensi eksternal hanya RandomY, RandomX V2 (vendored), FTXUI, dan OpenSSL.
 
 - **Zero dev fee** — semua hash 100% ke wallet yang dikonfigurasi, tidak ada switch wallet
@@ -12,9 +12,9 @@ plus backend **ConnectCoin (CONN)** dan **Zycord (ZCD)** dengan RandomX V2. Diba
 - **CPU affinity + nice priority** — thread di-pin per core
 - **Multi-pool config file** (`pool.cfg`) — failover otomatis antar server
 - **Dashboard TUI (FTXUI)** — live stats interaktif, keyboard-driven (1/2/3 pindah tab, q quit)
-- **Satu biner, empat algo** — `-a randomy` (XCB), `-a conn` (ConnectCoin, solo RPC),
-  `-a bloz` (Block Zero), `-a zcd` (Zycord). Pola yang sama dengan cpuminer: satu
-  binary + `-a`, bukan satu biner per coin
+- **Satu biner, lima algo** — `-a randomy` (XCB), `-a conn` (ConnectCoin, solo RPC),
+  `-a bloz` (Block Zero), `-a zcd` (Zycord), `-a zmr` (Zecnero). Pola yang sama
+  dengan cpuminer: satu binary + `-a`, bukan satu biner per coin
 
 ---
 
@@ -223,7 +223,29 @@ Catatan operasional:
 - Dataset FAST butuh ~2 GiB RAM per proses (bukan per thread); `--light`
   memakai cache ~256 MB dengan hashrate lebih rendah.
 - `--version` mencetak daftar backend + commit, mis.
-  `xcb 1.0.0 (randomy, conn, bloz, zcd; 62186fd)`.
+  `xcb 1.0.0 (randomy, conn, bloz, zcd, zmr; 62186fd)`.
+
+---
+
+## Zecnero (ZMR) — `-a zmr`
+
+ZMR memakai biner yang sama, dipilih lewat `-a zmr`. PoW-nya RandomX **v2**
+(program 384 instruksi) dengan salt Argon2 sendiri `"ZecneroRX\x01"` atas
+header 140 byte; nilai share adalah `commitment = blake2b-256(blob ‖ digest)`,
+bukan digest mentah. Backend-nya ada di `src/zmr/` dengan pool stratum
+sendiri (dialek XMRig `rx/zecnero2`, termasuk `keepalived`).
+
+```bash
+./build/xcb --selftest -a zmr              # vektor resmi rx/zecnero2
+./build/xcb -a zmr \
+    -u nu1... --worker myhost -t 4 -o stratum-eu.rplant.xyz:7135
+```
+
+Pool dan transport: `-o HOST[:PORT]` (default port 7135, plain), `--tls`
+untuk pool TLS (mis. rplant `:17135`). Konfigurasi bisa juga dari environment
+(`ALGO=zmr`, `POOL`, `WALLET`, `WORKER`, `THREADS`, `POOL_TLS`) atau
+`pool.cfg`. Salt runtime di `external/randomx-v2` dipakai bersama: CONN, BLOZ,
+dan ZCD tetap memakai salt bawaan library.
 
 ---
 
@@ -456,6 +478,13 @@ xcb/
     │   ├── ZcdJob.*         # parse job rx/2 (blob 43 byte, target 8 byte LE)
     │   ├── ZcdCommitment.*  # blake2b(blob||digest), aturan share
     │   └── ZcdJson.*        # parser JSON sendiri (bukan ConnRpc)
+    ├── zmr/                 # Backend Zecnero (-a zmr) — pool sendiri
+    │   ├── ZmrRun.*         # entrypoint backend + selftest
+    │   ├── ZmrMiner.*       # worker + engine loop (salt Zecnero)
+    │   ├── ZmrPool.*        # stratum XMRig rx/zecnero2 + keepalived
+    │   ├── ZmrJob.*         # parse job rx/zecnero2 (blob 140 byte, nonce @108)
+    │   ├── ZmrCommitment.*  # blake2b(blob||digest), aturan share
+    │   └── ZmrJson.*        # parser JSON sendiri (bukan ConnRpc)
     ├── bloz/                # Backend Block Zero (-a bloz) — pool sendiri
     │   ├── BlozRun.*        # entrypoint backend + selftest
     │   ├── BlozMiner.*      # worker + engine loop (batch 16 nonce)

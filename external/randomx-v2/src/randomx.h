@@ -124,6 +124,19 @@ RANDOMX_EXPORT randomx_cache *randomx_alloc_cache(rxv2_flags flags);
 RANDOMX_EXPORT void randomx_init_cache(randomx_cache *cache, const void *key, size_t keySize);
 
 /**
+ * Initializes the cache with a custom Argon2 salt instead of RANDOMX_ARGON_SALT.
+ * The salt must be at least 8 bytes. Calling randomx_init_cache() again resets
+ * the cache to the built-in salt.
+ *
+ * @param cache is a pointer to a previously allocated randomx_cache structure. Must not be NULL.
+ * @param key is a pointer to memory which contains the key value. Must not be NULL.
+ * @param keySize is the number of bytes of the key.
+ * @param salt is a pointer to the Argon2 salt. Must not be NULL.
+ * @param saltSize is the number of bytes of the salt (>= 8).
+*/
+RANDOMX_EXPORT void randomx_init_cache_with_salt(randomx_cache *cache, const void *key, size_t keySize, const void *salt, size_t saltSize);
+
+/**
  * Returns a pointer to the internal memory buffer of the cache structure. The size
  * of the internal memory buffer is RANDOMX_ARGON_MEMORY KiB.
  *

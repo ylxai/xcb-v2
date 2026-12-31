@@ -338,6 +338,9 @@ static std::string canonicalAlgo(const std::string& in) {
     if (a == "bloz" || a == "blockzero" || a == "rx/blockzero" || a == "rx-blockzero")
         return "bloz";
     if (a == "zcd" || a == "zycord") return "zcd";
+    if (a == "zmr" || a == "zecnero" || a == "rx/zecnero2" || a == "randomx/zecnero2" ||
+        a == "rx/zmr2" || a == "randomzecnero")
+        return "zmr";
     return "";
 }
 
@@ -629,8 +632,9 @@ MinerConfig Config::parse(int argc, char* argv[]) {
                       << "  -p password           Pool password\n"
                       << "  -t N                  Thread count\n"
                       << "  -a, --algo ALGO       randomy (XCB) | conn (ConnectCoin, solo RPC)\n"
-                      << "                        | bloz (Block Zero) | zcd (Zycord)\n"
-                      << "  --tls / --plain       TLS pool bloz/zcd (default: bloz plain, zcd TLS)\n"
+                      << "                        | bloz (Block Zero) | zcd (Zycord) | zmr (Zecnero)\n"
+                      << "  --tls / --plain       TLS pool bloz/zcd/zmr (default: bloz plain, zcd TLS,\n"
+                      << "                        zmr plain)\n"
                       << "  --conn-rpc URL        connectcoind RPC (default http://127.0.0.1:48172)\n"
                       << "  --conn-user USER      RPC user   (default: baca cookie)\n"
                       << "  --conn-pass PASS      RPC password\n"
@@ -695,7 +699,8 @@ MinerConfig Config::parse(int argc, char* argv[]) {
     }
 
     // --- Normalisasi algo. Alias: randomx = randomy; conn = ConnectCoin;
-    // blockzero/rx-blockzero = bloz; zycord = zcd. Algo tak dikenal => exit
+    // blockzero/rx-blockzero = bloz; zycord = zcd; zecnero/rx/zecnero2 = zmr.
+    // Algo tak dikenal => exit
     // non-zero, bukan fallback diam-diam ke backend lain (share/blok pasti
     // ditolak semua kalau salah backend). Dilakukan sebelum validasi pool
     // supaya alias conn (`-a connectcoin`) tidak diminta pool. ---
@@ -703,7 +708,7 @@ MinerConfig Config::parse(int argc, char* argv[]) {
         const std::string canon = canonicalAlgo(cfg.algo);
         if (canon.empty()) {
             std::cerr << "[Config] Algo tidak dikenal: '" << cfg.algo
-                      << "' (pilihan: randomy, conn, bloz, zcd)" << std::endl;
+                      << "' (pilihan: randomy, conn, bloz, zcd, zmr)" << std::endl;
             exit(1);
         }
         cfg.algo = canon;
@@ -743,7 +748,8 @@ MinerConfig Config::parse(int argc, char* argv[]) {
                 exit(1);
             }
         }
-        // Default transport per backend: rplant BLOZ plain, rplant ZCD TLS.
+        // Default transport per backend: rplant BLOZ plain, rplant ZCD TLS,
+        // rplant ZMR plain (port 7135; TLS di 17135 lewat --tls).
         if (cfg.poolTlsAuto) cfg.poolTls = (cfg.algo == "zcd");
         // Port default per backend bila pool ditulis tanpa port. Tanpa ini
         // `-o eu.rplant.xyz` menyambung ke 8008 (default randomy) dan BLOZ
@@ -752,6 +758,7 @@ MinerConfig Config::parse(int argc, char* argv[]) {
             if (p.portSet) continue;
             if (cfg.algo == "bloz") p.port = 7170;
             else if (cfg.algo == "zcd") p.port = 17197;
+            else if (cfg.algo == "zmr") p.port = 7135;
         }
     }
 
@@ -830,12 +837,12 @@ static long cgroupLimitMb() {
 }
 
 // Kebutuhan dataset + cache per algo, dalam MB. RandomY memakai dataset
-// 256 MiB + 8 MiB (RandomX standar: 2 GiB + 32 MiB); CONN, BLOZ, dan ZCD
+// 256 MiB + 8 MiB (RandomX standar: 2 GiB + 32 MiB); CONN, BLOZ, ZCD, dan ZMR
 // memakai library rxv2 dengan dataset 2 GiB + 32 MiB. Ukuran dataset/cache
-// tidak berubah antara mode v1 (BLOZ) dan v2 (CONN/ZCD) — yang berbeda hanya
-// panjang program VM-nya.
+// tidak berubah antara mode v1 (BLOZ) dan v2 (CONN/ZCD/ZMR) — yang berbeda
+// hanya panjang program VM-nya (dan salt Argon2 untuk ZMR).
 static void algoMemNeed(const std::string& algo, long& datasetMb, long& cacheMb) {
-    if (algo == "conn" || algo == "bloz" || algo == "zcd") {
+    if (algo == "conn" || algo == "bloz" || algo == "zcd" || algo == "zmr") {
         const rxv2::MemNeed need = rxv2::memNeed();
         datasetMb = need.datasetMb;
         cacheMb = need.cacheMb;

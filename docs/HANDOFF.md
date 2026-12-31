@@ -3,7 +3,7 @@
 Dokumen ini merangkum kondisi repo dan pekerjaan yang terbuka. Untuk detail,
 `docs/kb/` adalah sumber kanonik:
 
-- [`docs/kb/architecture/overview.md`](kb/architecture/overview.md) — satu biner, empat backend.
+- [`docs/kb/architecture/overview.md`](kb/architecture/overview.md) — satu biner, lima backend.
 - [`docs/kb/architecture/backends.md`](kb/architecture/backends.md) — protokol dan aturan share per algo.
 - [`docs/kb/operations/fleet.md`](kb/operations/fleet.md) — inventory, deploy, coin switch, verifikasi pool.
 - [`docs/kb/operations/host-layout.md`](kb/operations/host-layout.md) — path terpasang, unit, hidepid.
@@ -46,10 +46,11 @@ Dokumen ini merangkum kondisi repo dan pekerjaan yang terbuka. Untuk detail,
 ## 3. Arsitektur singkat
 
 - **Bahasa/build:** C++17, CMake, OpenSSL, pthread.
-- **Satu biner, empat backend:** `randomy` (XCB), `conn`, `bloz`, `zcd`.
-  Pilih dengan `-a <algo>` atau `ALGO=` di `miner.env`.
+- **Satu biner, lima backend:** `randomy` (XCB), `conn`, `bloz`, `zcd`, `zmr`
+  (Zecnero; branch `feat/zmr-backend`, belum di-merge). Pilih dengan
+  `-a <algo>` atau `ALGO=` di `miner.env`.
 - **Sumber utama:** `src/` (`Config`, `Miner`, `StratumClient`, `ConnMiner`,
-  `bloz/`, `zcd/`, `Hashing/`).
+  `bloz/`, `zcd/`, `zmr/`, `Hashing/`).
 - **Dependensi:** `external/RandomY` dan `external/FTXUI` submodule;
   `external/randomx-v2` vendored.
 - **Config precedence:** CLI > env > `pool.cfg`; detail di
@@ -76,7 +77,7 @@ cmake --build build --parallel 4
 ```
 
 - `ctest` kini menjalankan unit test nyata (json-escape, hostport, config-merge,
-  config-parse, target-norm, bloz-job, zcd-*), bukan hanya `--selftest`.
+  config-parse, target-norm, bloz-job, zcd-*, zmr-*), bukan hanya `--selftest`.
 - Build memakai 4 core dan bersaing dengan miner; HR turun sementara. Wajar.
 - SHA di `--version` di-bake saat configure; build inkremental bisa melaporkan
   SHA lama.

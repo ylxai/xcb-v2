@@ -73,7 +73,7 @@ die()  { printf '%s[bootstrap] ERROR:%s %s\n' "$RED" "$NC" "$*" >&2; exit 1; }
 #                               + struktur witness program (v0: 20/32 byte,
 #                               v1: 32 byte, padding valid). Gagal = stop + YA.
 #                               Tanpa python3: dilewati + peringatan.
-#   T4 prefix                 : B… / bz1… cocok; prefix lain dalam charset valid
+#   T4 prefix                 : B… / bz1… / nu1… cocok; prefix lain dalam charset valid
 #                               = peringatan + YA
 #   T5 echo-back              : selalu tampilkan alamat utuh untuk konfirmasi
 # Prinsip: hanya T1 tanpa escape; tidak ada tier boleh mematikan kasus yang
@@ -95,7 +95,7 @@ wallet_validate() {
     if printf '%s' "$a" | grep -Eq '^[1-9A-HJ-NP-Za-km-z]{25,60}$'; then
         fam=base58
     fi
-    if printf '%s' "$a" | grep -Eq '^([a-z]{2,10}1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{20,90}|[A-Z]{2,10}1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{20,90})$'; then
+    if printf '%s' "$a" | grep -Eq '^([a-z]{2,10}1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{20,200}|[A-Z]{2,10}1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{20,200})$'; then
         if [ "$fam" = base58 ]; then fam=both; else fam=bech32; fi
     fi
     if [ "$fam" = none ]; then
@@ -147,11 +147,17 @@ def bech32_ok(s):
     if any(c not in CP for c in dp):
         return False
     data = [CP.index(c) for c in dp]
-    if len(data) < 6 or data[0] > 16:
+    if len(data) < 6:
+        return False
+    hrp_exp = [ord(x) >> 5 for x in hrp] + [0] + [ord(x) & 31 for x in hrp]
+    # Unified address Zcash/Zecnero (ZIP-316, HRP "u"/"nu"): bech32m, payload
+    # berisi item typecode+length, BUKAN witness program BIP-141/173/350.
+    if hrp in ("u", "nu"):
+        return polymod(hrp_exp + data) == 0x2BC830A3
+    if data[0] > 16:
         return False
     # BIP-173/350 per versi witness: v0 = bech32 (const 1), v1+ = bech32m
     const = 1 if data[0] == 0 else 0x2BC830A3
-    hrp_exp = [ord(x) >> 5 for x in hrp] + [0] + [ord(x) & 31 for x in hrp]
     if polymod(hrp_exp + data) != const:
         return False
     # Struktur witness program (BIP-141/173/350): decode 5->8 dengan padding
@@ -194,8 +200,8 @@ PYEOF
     fi
     # T4: prefix dikenal? (peringatan, bukan hard-stop)
     case "$a" in
-        B*|bz1*) ;;
-        *) w="${w:+$w; }prefix tak dikenal (diharapkan B… atau bz1…)" ;;
+        B*|bz1*|nu1*|u1*) ;;
+        *) w="${w:+$w; }prefix tak dikenal (diharapkan B…, bz1…, atau nu1…)" ;;
     esac
     if [ -n "$w" ]; then
         echo "warn $w"
@@ -322,10 +328,10 @@ if [ "$INSTALL_MODE" = "upgrade" ]; then
 else
     info "konfigurasi (Enter = terima default; tidak ada perubahan host sampai konfirmasi)"
 
-    ask "Algo (randomy|conn|bloz|zcd)" "bloz"
+    ask "Algo (randomy|conn|bloz|zcd|zmr)" "bloz"
     ALGO=$REPLY_A
     case "$ALGO" in
-        randomy|conn|bloz|zcd) ;;
+        randomy|conn|bloz|zcd|zmr) ;;
         *) die "algo tidak dikenal: $ALGO" ;;
     esac
 
@@ -334,6 +340,7 @@ else
         conn)    DEF_POOL="eu.rplant.xyz:17194" ;;
         bloz)    DEF_POOL="eu.rplant.xyz:7170" ;;
         zcd)     DEF_POOL="randomx.rplant.xyz:17197" ;;
+        zmr)     DEF_POOL="stratum-eu.rplant.xyz:7135" ;;
     esac
     while :; do
         ask "Pool HOST:PORT" "$DEF_POOL"
@@ -352,7 +359,7 @@ else
 
     # --- wallet: baca, validasi 5 tier, echo-back ---
     while :; do
-        printf 'Wallet (alamat publik B… atau bz1…): '
+        printf 'Wallet (alamat publik B…, bz1…, atau nu1…): '
         IFS= read -r WALLET <&3
         V=$(wallet_validate "$WALLET")
         case "$V" in
@@ -408,7 +415,7 @@ EFF_ALGO=${ALGO:-conn}
 if [ -z "$ALGO" ] && [ -f /etc/sysd/miner.env ]; then
     _cfg_algo=$(sed -n 's/^[[:space:]]*ALGO[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' /etc/sysd/miner.env | tail -n 1)
     case "$_cfg_algo" in
-        randomy|conn|bloz|zcd) EFF_ALGO=$_cfg_algo ;;
+        randomy|conn|bloz|zcd|zmr) EFF_ALGO=$_cfg_algo ;;
     esac
 fi
 HP_LINE=""
