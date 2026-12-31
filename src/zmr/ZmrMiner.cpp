@@ -10,6 +10,7 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "../CpuQuota.hpp"
@@ -45,7 +46,8 @@ std::vector<int> usableCpus() {
 // `work->job` diganti di tempat dengan move-assignment, yang membebaskan
 // buffer blob milik worker yang sedang memcpy — use-after-free setiap blok.
 struct Work {
-    uint64_t gen = 0;
+    std::atomic<uint64_t> gen{0};
+    std::mutex jobMu;
     std::shared_ptr<const Job> job;
     std::shared_ptr<rxv2::Context> ctx;
     std::vector<std::unique_ptr<rxv2::Context::VM>> vms;
@@ -159,7 +161,8 @@ struct Miner::Impl {
 
         {
             std::lock_guard<std::mutex> lock(mu);
-            w->gen = engineGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+            w->gen.store(engineGen.fetch_add(1, std::memory_order_acq_rel) + 1,
+                         std::memory_order_release);
             work = std::move(w);
         }
         engineRebuilds.fetch_add(1, std::memory_order_relaxed);
@@ -175,20 +178,22 @@ struct Miner::Impl {
             std::lock_guard<std::mutex> lock(mu);
             old = std::move(work);
             work.reset();
-            // Naikkan generasi supaya worker tidak memakai snapshot lama untuk
-            // batch berikutnya.
-            engineGen.fetch_add(1, std::memory_order_acq_rel);
+            // Batalkan batch aktif agar worker segera melepas dataset lama.
+            const uint64_t staleGen = engineGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+            if (old) old->gen.store(staleGen, std::memory_order_release);
         }
         if (!old) return;
-        // Tunggu sampai tidak ada worker yang masih memegang Work ini. Batas
-        // waktu menjaga agar worker yang macet tidak menggantungkan ioLoop.
+        // Jangan alokasikan dataset berikutnya sampai semua worker melepas yang
+        // lama; kalau tidak, pergantian seed dapat menggandakan puncak memori.
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (old.use_count() > 1 && std::chrono::steady_clock::now() < deadline) {
+        bool warned = false;
+        while (old.use_count() > 1) {
+            if (!warned && std::chrono::steady_clock::now() >= deadline) {
+                lg::warn("sysd", "worker masih memegang dataset lama setelah 10 detik; "
+                                "menunggu sebelum membangun dataset baru");
+                warned = true;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        }
-        if (old.use_count() > 1) {
-            lg::warn("sysd", "worker masih memegang dataset lama setelah 10 detik; "
-                            "engine baru mungkin jatuh ke page biasa");
         }
     }
 
@@ -197,8 +202,13 @@ struct Miner::Impl {
     // berhasil dibangun.
     void invalidateWork() {
         std::lock_guard<std::mutex> lock(mu);
-        work.reset();
-        engineGen.fetch_add(1, std::memory_order_acq_rel);
+        if (work) {
+            const uint64_t staleGen = engineGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+            work->gen.store(staleGen, std::memory_order_release);
+            work.reset();
+        } else {
+            engineGen.fetch_add(1, std::memory_order_acq_rel);
+        }
     }
 
     std::shared_ptr<Work> snapshot() {
@@ -208,28 +218,33 @@ struct Miner::Impl {
 
     void publishJob(const Job& job) {
         auto cur = snapshot();
+        std::shared_ptr<const Job> curJob;
+        if (cur) {
+            std::lock_guard<std::mutex> jobLock(cur->jobMu);
+            curJob = cur->job;
+        }
         // Bandingkan isi job, bukan hanya id: pool boleh memakai ulang job_id
         // untuk pekerjaan yang berbeda (termasuk setelah reconnect), dan
         // menganggapnya sama membuat worker terus menambang blob lama.
-        if (cur && cur->job && sameJob(*cur->job, job)) return;
+        if (curJob && sameJob(*curJob, job)) return;
 
         // Blob berubah tiap blok tetapi seed biasanya tetap: engine hanya
         // dibangun ulang saat seed_hash berubah. Selain itu cukup tukar
         // pointer job, sehingga VM/dataset dipakai ulang.
-        if (cur && cur->job && std::memcmp(cur->job->key, job.key, 32) == 0) {
+        if (curJob && std::memcmp(curJob->key, job.key, 32) == 0) {
             auto next = std::make_shared<const Job>(job);
             std::lock_guard<std::mutex> lock(mu);
-            if (work && work->job && std::memcmp(work->job->key, job.key, 32) == 0) {
-                // Tukar pointer, bukan memutasi Job: worker yang sedang memcpy
-                // memegang shared_ptr sendiri sehingga buffernya tetap hidup.
-                work->job = std::move(next);
-                // Naikkan generasi supaya worker berhenti memakai snapshot job
-                // lama. Tanpa ini worker menyelesaikan sisa batch 2048 hash
-                // untuk blob yang sudah usang (hash rate tampak turun dan
-                // share dikirim untuk job yang sudah lewat).
-                work->gen = engineGen.fetch_add(1, std::memory_order_acq_rel) + 1;
-                work->done.store(false, std::memory_order_relaxed);
-                return;
+            if (work == cur) {
+                std::lock_guard<std::mutex> jobLock(work->jobMu);
+                if (work->job && std::memcmp(work->job->key, job.key, 32) == 0) {
+                    // Pointer job dan generasi dipublikasikan bersama; worker
+                    // mengambil keduanya di bawah jobMu sebelum tiap batch.
+                    work->job = std::move(next);
+                    work->gen.store(engineGen.fetch_add(1, std::memory_order_acq_rel) + 1,
+                                    std::memory_order_release);
+                    work->done.store(false, std::memory_order_relaxed);
+                    return;
+                }
             }
         }
         // Seed berganti: lepas snapshot di sini juga. Kalau `cur` masih hidup
@@ -286,11 +301,24 @@ struct Miner::Impl {
         std::shared_ptr<Work> engineAtStart;
 
         while (run.load(std::memory_order_acquire)) {
-            auto w = snapshot();
-            if (!w || !w->job || id >= static_cast<int>(w->vms.size())) {
+            std::shared_ptr<Work> w;
+            std::shared_ptr<const Job> job;
+            uint64_t gen = 0;
+            {
+                // Capture current Work, job, and generation atomically with
+                // respect to rekey removal and same-seed job publication.
+                std::lock_guard<std::mutex> lock(mu);
+                w = work;
+                if (w) {
+                    std::lock_guard<std::mutex> jobLock(w->jobMu);
+                    job = w->job;
+                    gen = w->gen.load(std::memory_order_acquire);
+                }
+            }
+            if (!w || !job || id >= static_cast<int>(w->vms.size())) {
                 // Work dikosongkan saat rekey: lepas juga referensi terakhir
                 // worker ke dataset lama, kalau tidak releaseOldWork() menunggu
-                // sampai timeout dan engine baru terpaksa memakai page biasa.
+                // sampai batch worker selesai sebelum membangun dataset baru.
                 engineAtStart.reset();
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
                 continue;
@@ -299,10 +327,6 @@ struct Miner::Impl {
             // ikut hidup saat engine baru dibangun.
             if (engineAtStart && engineAtStart->ctx != w->ctx) engineAtStart.reset();
             engineAtStart = w;
-            const uint64_t gen = w->gen;
-            // Snapshot job dipegang selama batch: shared_ptr menjaga buffer
-            // blob hidup walau ioLoop mengganti pointer job di tengah.
-            std::shared_ptr<const Job> job = w->job;
 
             auto& vm = w->vms[static_cast<size_t>(id)];
             for (int i = 0; i < 2048 && run.load(std::memory_order_relaxed); i++) {
@@ -314,7 +338,7 @@ struct Miner::Impl {
                 // load per hash memotong hash rate. 64 hash (~50 ms) cukup
                 // cepat untuk job baru 30 detik, dan nonce tetap unik karena
                 // diambil dari counter bersama.
-                if ((i & 63) == 0 && w->gen != gen) break;
+                if ((i & 63) == 0 && w->gen.load(std::memory_order_acquire) != gen) break;
 
                 const Job& j = *job;
                 uint8_t blob[BLOB_SIZE];
@@ -343,7 +367,7 @@ struct Miner::Impl {
                     // jangan dikirim (menghemat kuota submit dan tidak
                     // mengotori statistik). Nonce sudah terpakai, jadi
                     // melewatkannya tidak kehilangan peluang.
-                    if (w->gen != gen) continue;
+                    if (w->gen.load(std::memory_order_acquire) != gen) continue;
                     lg::good("sysd", "[share] tinggi " + std::to_string(solved.height) + " nonce 0x" +
                                         solved.nonceHex(0) + " value 0x" +
                                         std::to_string(shareValue(commit)) + " < target 0x" +
